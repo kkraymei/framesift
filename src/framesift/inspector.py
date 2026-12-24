@@ -1,0 +1,612 @@
+"""Right-hand inspector: rating, marks, quality hints, subject correction, EXIF and notes."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPlainTextEdit,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import theme
+from .advice import CATEGORIES, CATEGORY_MARKS, CATEGORY_OF, advise
+from .afpoint import focus_summary
+from .afpoint import summary as af_summary
+from .composition import EXPLAIN as COMPOSITION_EXPLAIN
+from .desktop import keys
+from .i18n import say, tr
+from .icons import icon
+from .intent import describe
+from .judging import AXES, GENRES, LEVELS, STANDARD, STATES, judge, score_label
+from .library import FLAG_NAMES, effective_subject, flagged
+from .models import MARKS
+from .review import evidence as review_evidence
+from .review import technical
+from .subjects import ACTIONS, SUBJECTS
+from .widgets import (
+    Card,
+    ElidedLabel,
+    Histogram,
+    PopUpButton,
+    Row,
+    SegmentedControl,
+    StarRating,
+    button,
+    label,
+    link_button,
+)
+
+MARK_SEGMENTS = [("未标记", ""), ("保留", "keep"), ("待检查", "review"), ("忽略", "ignore")]
+MARK_TIPS = ["清除标记（0）", "保留候选（1）", "待检查（2）", "忽略（3）"]
+
+
+def _clear_layout(layout) -> None:
+    """Remove and hide old blocks at once; deferred deletion alone leaves them painted.
+
+    Taking a widget out of a layout does not hide it.  Until its DeferredDelete event is
+    delivered, the old block stays over the new blocks at its previous geometry.  That
+    showed up as overlapping advice lines when the inspector was updated quickly in compare
+    view.  Detaching immediately prevents stale widgets from taking part in painting.
+    """
+    while layout.count():
+        item = layout.takeAt(0)
+        widget = item.widget()
+        if widget is not None:
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+
+
+class Inspector(QWidget):
+    rated = Signal(int)
+    marked = Signal(str)
+    noteEdited = Signal(str)
+    subjectChosen = Signal(object)  # dict, or None to clear the manual correction
+    dismissToggled = Signal()
+    judgementEdited = Signal(object)  # the active photo's manual entries (dict), {} to clear
+    genreChanged = Signal(str)  # "" for automatic (by subject)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("inspector")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setMinimumWidth(300)
+        self.setMaximumWidth(420)
+        self._updating = False
+        self.comparing = False
+        self.records: list[dict] = []
+        self.active: dict | None = None
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setObjectName("inspectorScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        outer.addWidget(scroll)
+        body = QWidget()
+        scroll.setWidget(body)
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(14, 14, 16, 14)
+        layout.setSpacing(18)
+
+        header = QVBoxLayout()
+        header.setSpacing(2)
+        self.detail_name = label(tr("尚未选择照片"), "headline", wrap=True, selectable=True)
+        header.addWidget(self.detail_name)
+        self.detail_source = label("", "caption", wrap=True)
+        header.addWidget(self.detail_source)
+        layout.addLayout(header)
+
+        rating_card = Card(tr("评分与标记"))
+        stars_row = QHBoxLayout()
+        stars_row.addWidget(label(tr("星级"), "secondary"))
+        stars_row.addStretch()
+        self.rating = StarRating(19)
+        self.rating.rated.connect(self._rated)
+        stars_row.addWidget(self.rating)
+        rating_card.add_layout(stars_row)
+        self.marks = SegmentedControl([(tr(text), mark) for text, mark in MARK_SEGMENTS], tips=[tr(t) for t in MARK_TIPS])
+        self.marks.changed.connect(self._marked)
+        rating_card.add(self.marks)
+        tags_row = QHBoxLayout()
+        tags_row.addWidget(label(tr("标签"), "secondary"))
+        self.tags = ElidedLabel("")
+        self.tags.setAlignment(Qt.AlignmentFlag.AlignRight)
+        tags_row.addWidget(self.tags, 1)
+        self.tag_button = link_button(tr("编辑…"), tr("编辑选中照片的自定义标签，可在搜索框中查找"))
+        tags_row.addWidget(self.tag_button)
+        rating_card.add_layout(tags_row)
+        self.selection_hint = label("", "caption", wrap=True)
+        rating_card.add(self.selection_hint)
+        layout.addWidget(rating_card)
+
+        # Above the quality details, so turning scoring on shows it without scrolling.
+        self.judging_card = self._build_judging()
+        layout.addWidget(self.judging_card)
+        # Set by the window: scoring shown (toolbar toggle) and the chosen genre ("" = by subject).
+        self.judging = False
+        self.genre = ""
+
+        quality = Card(tr("质量提示"))
+        self.summary = label("", wrap=True)
+        quality.add(self.summary)
+        self.detail_flags = label("", wrap=True)
+        quality.add(self.detail_flags)
+        self.intent = label("", "caption", wrap=True, selectable=True)
+        self.intent.setToolTip(tr("把同一相似组（连拍）放在一起看得出的拍摄意图：整组都这样拍按有意处理，只有个别张不同按失误处理。"))
+        quality.add(self.intent)
+        # One block per kind of problem, headed by the same mark the gallery tiles show.
+        self.advice = QWidget()
+        self.advice.setToolTip(tr("按类别列出问题、能否后期补救和修改建议。原因由测量值与拍摄参数推断，仅供参考。"))
+        self.advice_layout = QVBoxLayout(self.advice)
+        self.advice_layout.setContentsMargins(0, 0, 0, 0)
+        self.advice_layout.setSpacing(14)
+        quality.add(self.advice)
+        # Set by the window: (record, flag keys) -> same-group photos without those problems.
+        self.peers = None
+        self.dismiss_button = link_button(tr("忽略这些提示"))
+        self.dismiss_button.setToolTip(tr("仅隐藏当前已有提示，保留测量值。再次点击可恢复提示。"))
+        self.dismiss_button.clicked.connect(self.dismissToggled)
+        self.alternative_button = button(tr("对比替代片"), "compare", tip=tr("查看同组最多 3 张无提示候选"))
+        self.alternative_button.hide()
+        quality.add(self.alternative_button)
+        quality.add(self.dismiss_button)
+        self.histogram = Histogram()
+        quality.add(self.histogram)
+        self.histogram.setToolTip(tr("亮度直方图 · 对数纵轴（左蓝：暗部 · 右红：高光）"))
+        self.histogram.setAccessibleName(tr("亮度直方图"))
+        self.metric_rows = {key: Row(name) for key, name in (
+            ("sharpness", tr("清晰度指标")), ("highlight", tr("极亮区域")), ("shadow", tr("极暗区域")),
+            ("luma", tr("平均亮度")), ("raw", tr("RAW 饱和采样")),
+        )}
+        for row in self.metric_rows.values():
+            quality.add(row)
+        self.evidence_toggle = link_button(tr("显示判断依据"))
+        self.evidence_toggle.clicked.connect(self._toggle_evidence)
+        quality.add(self.evidence_toggle)
+        self.detail_evidence = label("", "caption", wrap=True, selectable=True)
+        self.detail_evidence.hide()
+        quality.add(self.detail_evidence)
+        layout.addWidget(quality)
+
+        # Describes how the frame is arranged; deliberately carries no score or verdict.
+        self.composition_card = Card(tr("构图"))
+        self.composition_card.title.setToolTip(tr("只描述构图类型，不评价好坏。在对比视图中打开“构图线”可查看识别依据。"))
+        self.composition_frame = label("", "secondary", wrap=True, selectable=True)
+        self.composition_card.add(self.composition_frame)
+        self.composition_list = QWidget()
+        self.composition_layout = QVBoxLayout(self.composition_list)
+        self.composition_layout.setContentsMargins(0, 0, 0, 0)
+        self.composition_layout.setSpacing(6)
+        self.composition_card.add(self.composition_list)
+        layout.addWidget(self.composition_card)
+
+        self.roi_card = Card(tr("局部比较"))
+        self.roi_result = label(
+            tr("在对比视图中按住 Shift 拖动框选主体，比较各照片同一相对位置的细节。结果仅供本次检查。"), "caption", wrap=True,
+            selectable=True,
+        )
+        self.roi_card.add(self.roi_result)
+        layout.addWidget(self.roi_card)
+
+        subject = Card(tr("主体分类"))
+        self.subject_primary = PopUpButton()
+        self.subject_primary.setMinimumContentsLength(4)
+        self.subject_primary.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        for primary in SUBJECTS:
+            self.subject_primary.addItem(say(primary), primary)
+        self.subject_primary.currentIndexChanged.connect(self._subject_changed)
+        self.subject_action = PopUpButton()
+        self.subject_action.setMinimumContentsLength(4)
+        self.subject_action.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.subject_action.addItem(tr("未确定动作"), "")
+        for action in ACTIONS:
+            self.subject_action.addItem(say(action), action)
+        self.subject_action.currentIndexChanged.connect(self._subject_changed)
+        grid = QHBoxLayout()
+        grid.addWidget(self.subject_primary, 1)
+        grid.addWidget(self.subject_action, 1)
+        subject.add_layout(grid)
+        self.subject_note = label("", "caption", wrap=True)
+        subject.add(self.subject_note)
+        self.subject_reset = link_button(tr("恢复自动识别"))
+        self.subject_reset.clicked.connect(lambda: self._emit_subject(None))
+        subject.add(self.subject_reset)
+        layout.addWidget(subject)
+
+        exif = Card(tr("拍摄信息"))
+        self.detail_metadata = label("", "secondary", wrap=True, selectable=True)
+        exif.add(self.detail_metadata)
+        layout.addWidget(exif)
+
+        notes = Card(tr("个人备注"))
+        self.note = QPlainTextEdit()
+        self.note.setPlaceholderText(tr("只保存在软件中，不写入照片…"))
+        self.note.setFixedHeight(84)
+        self.note.textChanged.connect(self._note_changed)
+        notes.add(self.note)
+        layout.addWidget(notes)
+
+        self.cards = [rating_card, quality, self.composition_card, subject, exif, notes]
+        layout.addStretch()
+        layout.addWidget(label(tr("自动提示用于辅助检查，不能确定摄影意图；JPEG 提示不代表 RAW 数据已丢失。"), "caption", wrap=True))
+        for box in body.findChildren(PopUpButton):
+            box.setMinimumWidth(136 if box.property("score") else 90)  # shrink rather than push the cards out of the panel
+        self.set_compare_mode(False)
+        self.show_records([], None)
+
+    # ----- outgoing -----------------------------------------------------------------------
+    def _rated(self, value: int):
+        if not self._updating:
+            self.rated.emit(value)
+
+    def _marked(self, value: str):
+        if not self._updating:
+            self.marked.emit(value)
+
+    def _note_changed(self):
+        if not self._updating and self.active is not None:
+            self.noteEdited.emit(self.note.toPlainText())
+
+    def _subject_changed(self, *_):
+        if self._updating or self.active is None:
+            return
+        primary = self.subject_primary.currentData()
+        self.subject_action.setEnabled(primary == "人物")
+        self._emit_subject({"primary": primary, "action": self.subject_action.currentData() if primary == "人物" else ""})
+
+    def _emit_subject(self, value):
+        if not self._updating and self.active is not None:
+            self.subjectChosen.emit(value)
+
+    def _toggle_evidence(self):
+        visible = not self.detail_evidence.isVisible()
+        self.detail_evidence.setVisible(visible)
+        self.evidence_toggle.setText(tr("隐藏判断依据") if visible else tr("显示判断依据"))
+
+    # ----- incoming ---------------------------------------------------------------------------
+    def set_compare_mode(self, comparing: bool):
+        self.comparing = comparing
+        self.roi_card.setVisible(comparing)
+
+    def show_records(self, records: list[dict], active: dict | None):
+        """``records`` receive rating/mark/subject changes; ``active`` supplies the details."""
+        self._updating = True
+        try:
+            self.records = records
+            self.active = active
+            enabled = active is not None
+            for widget in (self.rating, self.marks, self.subject_primary, self.note):
+                widget.setEnabled(enabled)
+            for card in self.cards:
+                card.setVisible(enabled)
+            if not active:
+                self.detail_name.setText(tr("尚未选择照片"))
+                self.detail_source.setText(keys(tr("在照片库中点按照片查看详情；按住 Ctrl 可多选。")))
+                self.rating.set_value(0)
+                self.marks.set_value("")
+                self.selection_hint.clear()
+                self.selection_hint.hide()
+                self.detail_flags.clear()
+                self.dismiss_button.hide()
+                self.judging_card.hide()
+                self.histogram.set_values([])
+                for row in self.metric_rows.values():
+                    row.hide()
+                self.evidence_toggle.hide()
+                self.detail_evidence.clear()
+                self.subject_primary.setCurrentIndex(self.subject_primary.findData("待确认"))
+                self.subject_action.setCurrentIndex(0)
+                self.subject_action.setEnabled(False)
+                self.subject_note.clear()
+                self.subject_reset.hide()
+                self.detail_metadata.clear()
+                self.note.clear()
+                return
+            many = len(records) > 1
+            self.detail_name.setText(tr("已选 {0} 张照片", len(records)) if many else Path(active["primary"]).name)
+            source = tr("{0} · 分析来源：{1}", active['kind'], say(active.get('source', tr('未知'))))
+            self.detail_source.setText((tr("详情显示：") + Path(active["primary"]).name + "\n" if many else "") + source)
+            ratings = {r.get("rating", 0) for r in records}
+            self.rating.set_value(active.get("rating", 0), mixed=len(ratings) > 1)
+            marks = {r.get("mark", "") for r in records}
+            self.marks.set_value(active.get("mark", "") if len(marks) == 1 else None)
+            tags = {r.get("tags", "") for r in records}
+            self.tags.setText((tags.pop() or tr("无")) if len(tags) == 1 else tr("多个值"))
+            if len(marks) > 1:
+                self.marks.index = -1
+                self.marks.update()
+            self.selection_hint.setVisible(many)
+            self.selection_hint.setText(tr("评分、标记与主体修正将同时应用到所选照片。") if many else "")
+            self._show_quality(active)
+            self._show_composition(active)
+            self._show_judging(active, many)
+            subject = effective_subject(active)
+            self.subject_primary.setCurrentIndex(self.subject_primary.findData(subject["primary"]))
+            if self.subject_action.findData(subject["action"]) < 0:
+                self.subject_action.addItem(say(subject["action"]), subject["action"])
+            self.subject_action.setCurrentIndex(self.subject_action.findData(subject["action"]))
+            self.subject_action.setEnabled(subject["primary"] == "人物")
+            automatic = active.get("subject") or {}
+            overridden = active.get("subject_override") is not None
+            origin = tr("人工修正") if overridden else tr("自动识别")
+            if not overridden and automatic.get("main_source") == "af":
+                origin += tr(" · 按相机对焦点选定")
+            self.subject_note.setText(origin + (f" · {say(automatic['note'])}" if automatic.get("note") else ""))
+            self.subject_reset.setVisible(overridden)
+            metadata = [tr("{0}：{1}", say(k), v) for k, v in active.get("metadata", {}).items() if str(v).strip()]
+            focus_point = af_summary(active)
+            if focus_point:
+                metadata.append(tr("相机对焦点：{0}", say(focus_point)))
+            focus_distance = focus_summary(active)
+            if focus_distance:
+                metadata.append(tr("对焦距离：{0}", say(focus_distance)))
+            self.detail_metadata.setText("\n".join(metadata) or tr("未读取到拍摄信息"))
+            self.detail_metadata.setToolTip("\n".join(active["paths"]))
+            self.note.setEnabled(not many)
+            self.note.setPlainText(active.get("note", "") if not many else "")
+            self.note.setPlaceholderText(tr("多选时不编辑备注") if many else tr("只保存在软件中，不写入照片…"))
+        finally:
+            self._updating = False
+
+    def _show_quality(self, record: dict):
+        a = record.get("analysis", {})
+        messages = [FLAG_NAMES[k] for k in flagged(record)]
+        dismissed = set(record.get("dismissed", []))
+        peers = (lambda keys: self.peers(record, keys)) if self.peers else None
+        items = [i for i in advise(record, peers) if i["key"] not in dismissed]
+        covered = {i["category"] for i in items if i["level"] == "问题"}
+        unexplained = [say(FLAG_NAMES[k]) for k in flagged(record) if CATEGORY_OF.get(k) not in covered]
+        if record.get("error"):
+            self.detail_flags.setProperty("role", "warning")
+            self.detail_flags.setText(tr("无法读取：") + say(record["error"]))
+        elif messages:
+            self.detail_flags.setProperty("role", "warning")
+            self.detail_flags.setText("\n".join(unexplained))
+        else:
+            self.detail_flags.setProperty("role", "secondary")
+            self.detail_flags.setText(
+                tr("提示已人工忽略") if record.get("dismissed") else tr("暂无自动提示（不代表质量合格）")
+            )
+        self.detail_flags.style().unpolish(self.detail_flags)
+        self.detail_flags.style().polish(self.detail_flags)
+        # The findings below already say it; repeat only what they leave out.
+        self.detail_flags.setVisible(bool(self.detail_flags.text()))
+        intent = describe(record.get("_group"))
+        self.intent.setText(tr("拍摄意图：") + say(intent) if intent else "")
+        self.intent.setVisible(bool(intent))
+        self._show_advice(items)
+        info = review_evidence(record)
+        score = technical(record)
+        parts = [tr("技术参考 {0} / 100", score) if score is not None else tr("技术分待确认")]
+        if info.get("detail") is not None:
+            parts.append(tr("局部 {0:.1f}", info['detail']))
+        if info.get("faces"):
+            parts.append(tr("检出 {0} 张人脸", len(info['faces'])))
+        if "angle" in info:
+            parts.append(tr("主轴 {0:.1f}°", info['angle']))
+        self.summary.setText(" · ".join(parts))
+        self.summary.setToolTip(tr("默认权重为局部 50、全图 30、曝光 20，缺项重新分配。闭眼等提示会扣分，与人工星级独立。"))
+        has_flags = bool(messages or record.get("dismissed"))
+        self.dismiss_button.setVisible(has_flags and len(self.records) <= 1)
+        self.dismiss_button.setText(tr("恢复自动质量提示") if record.get("dismissed") else tr("忽略这些提示"))
+        self.histogram.set_values(a.get("luma_histogram", []))
+        values = {
+            "sharpness": f"{a.get('sharpness', 0):.1f}",
+            "highlight": f"{a.get('highlight_ratio', 0):.1%}",
+            "shadow": f"{a.get('shadow_ratio', 0):.1%}",
+            "luma": f"{a.get('mean_luma', 0):.1f} / 255",
+            "raw": f"{a['raw_highlight_ratio']:.2%}" if "raw_highlight_ratio" in a else "",
+        }
+        for key, row in self.metric_rows.items():
+            row.value.setText(values[key])
+            row.setVisible(bool(a) and bool(values[key]))
+        evidence = [str(a.get("confidence", "")), str(a.get("sensor_note", ""))]
+        evidence += record.get("warnings", [])
+        if record["kind"] == "RAW＋JPEG":
+            evidence.append(
+                tr("RAW＋JPEG 按同目录同名关联，并排除已知 EXIF 冲突；信息缺失时无法确认同源。可单独核对 RAW。")
+            )
+        text = "\n".join(say(e) for e in evidence if e)
+        self.detail_evidence.setText(text)
+        self.evidence_toggle.setVisible(bool(text))
+
+    def _show_advice(self, items: list[dict]):
+        _clear_layout(self.advice_layout)
+        p = theme.current()
+        for category in CATEGORIES:
+            chosen = [i for i in items if i["category"] == category]
+            if not chosen:
+                continue
+            name, role = CATEGORY_MARKS[category]
+            block = QWidget()
+            column = QVBoxLayout(block)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(4)
+            head = QHBoxLayout()
+            head.setSpacing(6)
+            mark = QLabel()
+            mark.setPixmap(icon(name, role).pixmap(16, 16))
+            head.addWidget(mark)
+            title = label(say(category))
+            problems = sum(i["level"] == "问题" for i in chosen)
+            title.setStyleSheet(f"color: {getattr(p, role)}; font-weight: 600;")
+            head.addWidget(title)
+            head.addStretch()
+            head.addWidget(label(tr("{0} 个问题", problems) if problems else tr("仅提示"), "caption"))
+            column.addLayout(head)
+            for item in chosen:
+                column.addWidget(label(say(item["title"]), wrap=True, selectable=True))
+                if item["suggestion"]:
+                    column.addWidget(label(say(item["suggestion"]), "caption", wrap=True, selectable=True))
+                if item["fix"]:
+                    column.addWidget(label(say(item["fix"]), "caption", wrap=True))
+            self.advice_layout.addWidget(block)
+        self.advice.setVisible(bool(items))
+
+    def _show_composition(self, record: dict):
+        _clear_layout(self.composition_layout)
+        data = record.get("composition") or {}
+        if not data:
+            self.composition_frame.setText(tr("尚未分析构图；重新扫描后显示。"))
+            return
+        frame = [say(part) for part in (data.get("aspect"), data.get("placement")) if part]
+        if data.get("error"):
+            frame.append(tr("构图分析失败：") + say(data["error"]))
+        self.composition_frame.setText(" · ".join(frame))
+        # Accent rather than the teal grid of the quality card's 构图 problems: this is no finding.
+        colour = theme.current().accent
+        for item in data.get("types", []):
+            block = QWidget()
+            block.setToolTip(say(COMPOSITION_EXPLAIN.get(item["key"], "")))
+            column = QVBoxLayout(block)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(1)
+            title = label(say(item["name"]))
+            title.setStyleSheet(f"color: {colour}; font-weight: 600;")
+            column.addWidget(title)
+            column.addWidget(label(say(item["detail"]), "caption", wrap=True, selectable=True))
+            self.composition_layout.addWidget(block)
+        if not data.get("types") and not data.get("error"):
+            self.composition_layout.addWidget(label(tr("未识别出典型构图类型。"), "caption", wrap=True))
+
+    def _build_judging(self) -> Card:
+        card = Card(tr("双轨评分"))
+        card.title.setToolTip(say(STANDARD) + tr("：先判能不能用，再评好不好。"))
+        genre_row = QHBoxLayout()
+        genre_row.addWidget(label(tr("用途"), "secondary"))
+        self.genre_box = PopUpButton()
+        self.genre_box.addItem(tr("自动（按主体）"), "")
+        for name in GENRES:
+            self.genre_box.addItem(say(name), name)
+        self.genre_box.setToolTip(tr("决定六项权重。自动：飞机按航空摄影，动物按鸟类及动物，其余按通用摄影。"))
+        self.genre_box.currentIndexChanged.connect(self._genre_changed)
+        genre_row.addWidget(self.genre_box, 1)
+        card.add_layout(genre_row)
+
+        state_row = QHBoxLayout()
+        state_row.addWidget(label(tr("① 能不能用"), "secondary"))
+        self.state_box = PopUpButton()
+        self.state_box.setToolTip(tr("交付状态。程序只给出通过／待复核／修后复核；“不符用途”须人工确认。"))
+        self.state_box.currentIndexChanged.connect(self._judgement_changed)
+        state_row.addWidget(self.state_box, 1)
+        card.add_layout(state_row)
+        self.state_reason = label("", "caption", wrap=True, selectable=True)
+        card.add(self.state_reason)
+        self.fixes = label("", wrap=True, selectable=True)
+        card.add(self.fixes)
+
+        score_row = QHBoxLayout()
+        score_row.addWidget(label(tr("② 好不好"), "secondary"))
+        score_row.addStretch()
+        self.score_value = label("", "headline")
+        score_row.addWidget(self.score_value)
+        card.add_layout(score_row)
+        self.score_tier = label("", "caption", wrap=True)
+        card.add(self.score_tier)
+        self.axis_boxes: dict[str, QComboBox] = {}
+        for key, name, hint in AXES:
+            row = QHBoxLayout()
+            text = label(f"{key} {say(name)}", wrap=True)
+            text.setToolTip(say(hint))
+            row.addWidget(text, 1)
+            box = PopUpButton()
+            box.setMinimumContentsLength(7)
+            box.setProperty("score", True)
+            box.currentIndexChanged.connect(self._judgement_changed)
+            row.addWidget(box)
+            self.axis_boxes[key] = box
+            card.add_layout(row)
+        self.judging_reset = link_button(tr("清除我的评分"))
+        self.judging_reset.clicked.connect(lambda: self.judgementEdited.emit({}))
+        card.add(self.judging_reset)
+        self.score_value.setToolTip(
+            tr("A–C 由测量值给出，D 为粗估，E 只看人物眼睛，F 留给你评。未评的项按 2 档（达标）暂估，分数前带“≈”。"
+            "人工选择会保存，复扫不丢失。")
+        )
+        return card
+
+    def _show_judging(self, record: dict | None, many: bool):
+        self.judging_card.setVisible(self.judging and record is not None)
+        if not self.judging or record is None:
+            return
+        result = judge(record, self.genre, (lambda keys: self.peers(record, keys)) if self.peers else None)
+        manual = record.get("judgement") or {}
+        self.genre_box.setCurrentIndex(max(0, self.genre_box.findData(self.genre)))
+        auto_state = result["state"] if result["state_source"] == "自动" else None
+        self.state_box.clear()
+        self.state_box.addItem(tr("自动：{0}", say(auto_state)) if auto_state else tr("自动"), None)
+        for state in STATES:
+            self.state_box.addItem(say(state), state)
+        self.state_box.setCurrentIndex(max(0, self.state_box.findData(manual.get("state"))) if manual.get("state") else 0)
+        self.state_reason.setText(say(result["state_reason"]))
+        fixes = [f"• {say(i['title'])}" + (f"\n   {say(i['suggestion'])}" if i["suggestion"] else "") for i in result["fixes"]]
+        self.fixes.setText(tr("修正建议：\n") + "\n".join(fixes) if fixes else "")
+        self.fixes.setVisible(bool(fixes))
+        weights = dict(zip((a[0] for a in AXES), result["weights"], strict=True))
+        for axis in result["axes"]:
+            box = self.axis_boxes[axis["key"]]
+            box.clear()
+            automatic = axis["auto"]
+            box.addItem(tr("自动：{0}", say(LEVELS[automatic])) if automatic is not None else tr("待核实"), None)
+            for level, text in enumerate(LEVELS):
+                box.addItem(say(text), level)
+            chosen = manual.get(axis["key"])
+            box.setCurrentIndex(chosen + 1 if isinstance(chosen, int) else 0)
+            box.setToolTip(tr("权重 {0}% · {1}", weights[axis['key']], say(axis['reason'])))
+            box.setEnabled(not many)
+        self.state_box.setEnabled(not many)
+        self.judging_reset.setVisible(bool(manual) and not many)
+        self.score_value.setText(score_label(result) + " / 100")
+        missing = tr("、").join(result["missing"])
+        detail = f"{say(result['genre'])} · {say(result['tier'])}"
+        if missing:
+            detail += tr(" · {0} 待你评，暂按 2 档计", missing)
+        self.score_tier.setText(detail)
+
+    def _genre_changed(self):
+        if not self._updating:
+            self.genreChanged.emit(self.genre_box.currentData() or "")
+
+    def _judgement_changed(self):
+        if self._updating or self.active is None:
+            return
+        value = {k: v for k, v in (self.active.get("judgement") or {}).items() if k == "genre"}
+        if self.state_box.currentData():
+            value["state"] = self.state_box.currentData()
+        for key, box in self.axis_boxes.items():
+            if box.currentData() is not None:
+                value[key] = box.currentData()
+        self.judgementEdited.emit(value)
+
+    def set_roi_text(self, text: str):
+        self.roi_result.setText(text)
+
+
+def advice_text(items: list[dict]) -> str:
+    """Findings as plain text: a heading per category, then "• title" and "  fix · suggestion"."""
+    lines: list[str] = []
+    for category in CATEGORIES:
+        chosen = [i for i in items if i["category"] == category]
+        if not chosen:
+            continue
+        lines.append(f"{category}")
+        for item in chosen:
+            lines.append(("• " if item["level"] == "问题" else "◦ ") + item["title"])
+            detail = " · ".join(part for part in (item["fix"], item["suggestion"]) if part)
+            if detail:
+                lines.append("   " + detail)
+    return "\n".join(lines)
+
+
+def mark_name(mark: str) -> str:
+    return MARKS.get(mark, tr("未标记"))

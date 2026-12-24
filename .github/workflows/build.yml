@@ -1,0 +1,134 @@
+name: Build desktop app
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+          - os: macos-latest
+            platform: macos
+          - os: ubuntu-24.04
+            platform: linux
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      # A release whose app reports another version would offer itself as an update forever.
+      - name: Check that the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: grep -Fx "__version__ = \"${GITHUB_REF_NAME#v}\"" src/framesift/__init__.py
+      - name: Upgrade pip
+        run: python -m pip install --upgrade pip
+      - name: Install Linux Qt runtime libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libopengl0 libgl1 libdbus-1-3 libxcb-cursor0 libxkbcommon-x11-0
+      - name: Install application and test dependencies
+        run: python -m pip install '.[raw,heif,dev,build]'
+      - name: Run tests without a display
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest
+      - name: Build Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/build.ps1 -Folder
+      - name: Build macOS or Linux app
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          PYTHON: python
+        run: bash scripts/build.sh
+      - name: Verify desktop startup
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python - <<'PY'
+          import pathlib, subprocess, sys
+          root = pathlib.Path("dist/framesift")
+          app = root / ("framesift.exe" if sys.platform == "win32" else "framesift")
+          if sys.platform == "darwin":
+              app = pathlib.Path("dist/FrameSift.app/Contents/MacOS/framesift")
+          subprocess.run([str(app), "--smoke-test", "--data-dir", "build/smoke-data"], check=True, timeout=180)
+          PY
+      - name: ZIP Windows distribution
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path release -Force | Out-Null
+          Compress-Archive -LiteralPath dist/framesift -DestinationPath "release/framesift-windows-${{ runner.arch }}.zip"
+      - name: ZIP macOS application bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p release
+          ditto -c -k --sequesterRsrc --keepParent dist/FrameSift.app "release/framesift-macos-${{ runner.arch }}.zip"
+      - name: ZIP Linux distribution
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p release
+          cd dist
+          zip -r -y "../release/framesift-linux-${{ runner.arch }}.zip" framesift
+      - name: Upload distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: framesift-${{ matrix.platform }}-${{ runner.arch }}
+          path: release/*.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish tagged release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: framesift-*
+          path: release
+          merge-multiple: true
+      - name: Calculate SHA-256 checksums
+        run: cd release && sha256sum *.zip > SHA256SUMS.txt
+      - name: Attach native distributions to release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: FrameSift ${{ github.ref_name }}
+          body: |
+            离线照片比较与选片工具，支持 RAW＋JPEG 配对、相似照片分组和本地主体分析。
+
+            本版新增构图筛选与引导线、分类主体描边、索尼对焦框与主体补检、组内锐度提示。优化高像素照片扫描，修复扫描中关窗后进程残留。
+
+            **升级提醒** 分析版本升至 5，首次复扫将重新分析全库，请预留时间。人工标记、评分和主体修正保留。锐度提示仅供复核，不影响评分。
+
+            Windows 请完整解压 ZIP 后启动 framesift.exe，保留同目录的 _internal 文件夹。
+            macOS 和 Linux 构建尚未经过实机验证。发行包未签名或公证。
+            使用 SHA256SUMS.txt 校验下载文件。
+
+            [对应源码和构建说明](https://github.com/${{ github.repository }}/tree/${{ github.ref_name }}) · [AGPL-3.0](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/LICENSE)
+          files: |
+            release/*.zip
+            release/SHA256SUMS.txt
+          fail_on_unmatched_files: true
+          generate_release_notes: false

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>FrameSift · 双片评审</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f4ef;color:#1c3035;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:940px;margin:auto;padding:28px 22px}header,.tools,.pair{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
+small,.hint{color:#52666a;font-size:13px}b{color:#11665b}h1{margin:4px 0 12px;font-size:29px;letter-spacing:1px}
+button,input,select{font:inherit;color:inherit;background:white;border:1px solid #c8d2d1;border-radius:7px;padding:8px 10px;min-width:0;max-width:100%}
+select,button{cursor:pointer}button:hover{background:#e6efea}input{width:100%}.tools label:last-child{flex:1;min-width:220px}
+section{border:1px solid #d8dfdb;background:#fff;border-radius:14px;overflow:hidden;margin:16px 0}
+.row{display:grid;grid-template-columns:42% 29% 29%;align-items:center;padding:12px 6px;border-top:1px solid #e7ebe8}
+.row:first-child{border:none;background:#e7efeb}.row>*{padding:0 12px;min-width:0}.row select{width:100%}.row strong{font-size:16px}
+.score{color:#126558;font-size:26px;font-weight:650;font-variant-numeric:tabular-nums}
+#decision{background:#153f40;color:white;font-weight:600;padding:15px 18px}p{margin:8px 0}footer{padding:7px 0}
+@media(max-width:600px){main{padding:13px 8px}.row>*{padding:0 3px}.row{grid-template-columns:36% 32% 32%}select,input{padding:7px 3px;font-size:13px}.row strong{font-size:14px}.hint{font-size:12px}.score{font-size:19px}}
+@page{size:A4;margin:10mm}
+@media print{button{display:none}main{padding:0}.row{break-inside:avoid;padding:8px 5px}#decision{color:#142f31;background:white;border-top:2px solid #11665b;padding:10px}body{background:white;font-size:14px}section{margin:9px 0}footer{padding:0}footer .hint{display:none}}
+</style>
+<main>
+<header><small>FrameSift　 /　试行标准 1.0</small><div><button id="demo">载入算例</button> <button id="clear">清空</button> <button onclick="window.print()">打印</button></div></header>
+<h1>两张照片，哪张更值得留？</h1>
+<div class="tools"><label>题材与用途<br><select id="genre"></select></label>
+<label>交付要求与目标尺寸<input id="goal" placeholder="例如 25 人全员睁眼，打印 30 × 45 厘米"></label></div>
+<p class="hint" id="tip"></p>
+<section id="card">
+<div class="row"><div><strong>同一任务的候选片</strong></div><div><input placeholder="甲 · 文件名" aria-label="甲文件名" id="name0"></div><div><input placeholder="乙 · 文件名" aria-label="乙文件名" id="name1"></div></div>
+</section>
+<p>0 目标落空　 1 明显干扰　 2 达到要求　 3 表现良好　 4 突出</p>
+<p class="hint">同一缺陷仅在直接影响的维度计一次。未核实的项目暂缓计分，任一项低于 2 分需复核。两张都符合要求且相差不足 5 分时，优先看时机和表达。</p>
+<footer><label>最终选择与理由<input id="note" placeholder="例如留乙。眼神更贴合角色，按交付尺寸看两张都够清晰。"></label>
+<p class="hint">仅供人工试评，无需导入照片。页面不联网，不写入图库。关闭或重载前请打印或保存为 PDF。算例和清空会重置当前表单。</p></footer>
+</main>
+<script>
+const presets=[
+ ['通用摄影',[20,15,15,15,20,15],'先看整图，再按交付尺寸判断。原始像素用于查证局部问题。'],
+ ['漫展人像',[15,15,15,15,20,20],'先确认同一拍摄目标。检查主眼、表情和手势，保留有意的浅景深或闭眼表达。'],
+ ['正式合照',[20,15,35,10,15,5],'核对实际人数，再逐人检查眼睛、遮挡和前后排焦点。有人未核实，交付状态请选择待复核。'],
+ ['航空摄影',[25,15,15,15,20,10],'统一机身大小后看驾驶舱和标识，再看翼尖、留白和动势。追随背景与桨叶可有意模糊。'],
+ ['鸟类及动物',[20,15,15,15,25,10],'检查头部、可见眼睛、行为和环境。确认是要冻结动作还是表达动势。']
+];
+const axes=[['焦点与动态','关键部位、景深、动感'],['光色与成像','层次、氛围、纹理'],['主体与内容完整性','必需信息、遮挡、截断'],['构图与层次','兴趣中心、留白、背景'],['时机与表现力','表情、动作、互动'],['表达与辨识度','主题、叙事、独特视角']];
+const by=id=>document.getElementById(id);
+const genre=by('genre'),card=by('card');
+presets.forEach((p,i)=>genre.add(new Option(p[0],i)));
+function addRow(left,cell){
+ const row=document.createElement('div');row.className='row';
+ row.innerHTML='<div>'+left+'</div><div>'+cell(0)+'</div><div>'+cell(1)+'</div>';card.append(row);
+}
+function choice(key,i,title,labels){
+ return '<select id="'+key+i+'" aria-label="'+'甲乙'[i]+title+'">'+labels.map((l,j)=>'<option value="'+j+'">'+l+'</option>').join('')+'</select>';
+}
+const states=['待复核','通过','修后复核','不符用途'];
+addRow('交付状态',i=>choice('state',i,'交付状态',states));
+axes.forEach(([a,h],k)=>addRow('<strong>'+a+'</strong>　<b id="w'+k+'"></b><div class="hint">'+h+'</div>',i=>choice('v'+k+'_',i,a,['待核实','0 落空','1 干扰','2 达标','3 良好','4 突出'])));
+addRow('作品分 / 100',i=>'<div class="score" id="s'+i+'"></div><div class="hint" id="r'+i+'"></div>');
+card.insertAdjacentHTML('beforeend','<div id="decision" aria-live="polite"></div>');
+function judge(v,w,status){
+ const missing=v.filter(x=>x<0).length;
+ if(missing)return {score:null,ok:false,msg:states[status]+' · 尚缺 '+missing+' 项'};
+ const score=v.reduce((s,x,k)=>s+x*w[k],0)/4;
+ const ok=status===1&&Math.min(...v)>=2;
+ const msg=status!==1?states[status]:!ok?'有低分项，需复核':score>=85?'精修优先':score>=70?'优选':'可用备选';
+ return {score,ok,msg};
+}
+function refresh(){
+ const [,w,tip]=presets[genre.selectedIndex];by('tip').textContent=tip;
+ w.forEach((x,k)=>by('w'+k).textContent=x+'%');
+ const [a,b]=[0,1].map(i=>{
+  const result=judge(axes.map((_,k)=>by('v'+k+'_'+i).selectedIndex-1),w,by('state'+i).selectedIndex);
+  by('s'+i).textContent=result.score===null?'—':result.score.toFixed(1);
+  by('r'+i).textContent=result.msg;return result;
+ });
+ by('decision').textContent=a.ok&&b.ok?(Math.abs(a.score-b.score)<5?'并列候选 · 回到整图，比较瞬间和表达。':'优先看'+(a.score>b.score?'甲':'乙')+' · 再确认另一张是否记录了不同的瞬间。'):
+ a.ok||b.ok?'当前仅'+(a.ok?'甲':'乙')+'满足推荐条件，另一张请按交付状态处理。':'暂不推荐 · 请核实交付条件与各项评分。';
+}
+function reset(example){
+ document.querySelectorAll('input').forEach(e=>e.value='');
+ document.querySelectorAll('select').forEach(e=>e.selectedIndex=0);
+ if(example){
+  genre.selectedIndex=1;by('goal').value='漫展返图，长边 2048 像素，重视神态和角色表达';
+  [[4,3,3,3,2,2],[3,3,3,3,4,4]].forEach((v,i)=>{
+    by('state'+i).selectedIndex=1;
+    v.forEach((x,k)=>by('v'+k+'_'+i).selectedIndex=x+1);
+  });
+ }
+ refresh();
+}
+by('demo').onclick=()=>reset(true);by('clear').onclick=()=>reset(false);
+document.addEventListener('change',refresh);refresh();
+</script>
+</html>
