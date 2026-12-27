@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .analysis import analyze
-from .decoder import decode_asset
+from .decoder import decode_asset, rawpy
 from .desktop import MACOS
 from .i18n import say, tr
 from .icons import paint_icon
@@ -266,7 +266,7 @@ class ComparePage(QWidget):
         self.outline_button = tool_button(
             "outline", tr("主体描边：细虚线，按类别着色——黄色人物，青色飞机，紫色汽车，绿色动物，白色其他。"
             "主要主体线条稍粗；被画面边缘裁切的主体用红色短条标出出框的边。"
-            "天空等纯净背景下沿轮廓描边，其余画出主体框。只描置信度不低于 40% 的检测，低置信度不描。"
+            "天空等纯净背景下沿轮廓描边，其余画出主体框。只描置信度不低于 40% 的检测，低置信度不描；主体是人物等时不描道具。"
             "需先识别主体。"), checkable=True,
         )
         self.outline_button.toggled.connect(lambda *_: self.refresh_overlays())
@@ -298,6 +298,12 @@ class ComparePage(QWidget):
         tools.setToolTipsVisible(True)
         self.tools_button.setMenu(tools)
         row.addWidget(self.tools_button)
+        self.raw_button = button("RAW", tip=tr(
+            "显示 RAW 显影而不是 JPEG：对比中有 RAW 的照片都改用中性显影，便于查看高光和暗部余量。"
+            "显影与相机 JPEG 的色调不同。"))
+        self.raw_button.setCheckable(True)
+        self.raw_button.toggled.connect(self._raw_toggled)
+        row.addWidget(self.raw_button)
         self.full_button = button(tr("原始像素"), tip=tr("载入当前照片的原始像素并复核清晰度；RAW＋JPEG 可选择 RAW 解码"))
         self.full_button.clicked.connect(self.load_full)
         row.addWidget(self.full_button)
@@ -366,7 +372,7 @@ class ComparePage(QWidget):
             panel.view.positionChanged.connect(lambda scale, x, y, p=panel: self.sync_views(p, scale, x, y))
             panel.view.broadcastFit.connect(lambda p=panel: self._fit_others(p))
             self.panels.append(panel)
-            self.load_panel(panel, generation, full=False)
+            self.load_panel(panel, generation, full=False, raw=self._develops(record))
         for column in range(4):
             self.panel_grid.setColumnStretch(column, 1 if column < columns else 0)
         for row in range(2):
@@ -390,6 +396,7 @@ class ComparePage(QWidget):
         count = len(self.panels)
         self.subtitle.setText(tr("{0} 张 · 上下文共 {1} 张", count, len(self.context_ids)) if count else "")
         self.keep_button.setEnabled(bool(self.panels))
+        self.raw_button.setVisible(rawpy is not None and any(p.record.get("raw") for p in self.panels))
         self.filmstrip.set_items(self.context_ids, self.ids(),
                                  self.active_panel.record["id"] if self.active_panel else None)
         self.filmstrip.setVisible(len(self.context_ids) > 1)
@@ -434,6 +441,15 @@ class ComparePage(QWidget):
         self.filmstrip.viewport().update()
 
     # ----- loading ---------------------------------------------------------------------------
+    def _develops(self, record: dict) -> bool:
+        """Whether this photo is shown from its RAW file under the current RAW switch."""
+        return self.raw_button.isChecked() and bool(record.get("raw"))
+
+    def _raw_toggled(self, _):
+        for panel in self.panels:
+            if panel.record.get("raw"):
+                self.load_panel(panel, self.generation, raw=self._develops(panel.record))
+
     def load_panel(self, panel: PhotoPanel, generation: int, full: bool = False, raw: bool = False):
         panel.loading = True
         panel.load_token += 1
@@ -492,7 +508,7 @@ class ComparePage(QWidget):
         panel = self.active_panel
         record = panel.record
         raw = record.get("raw") is not None
-        if record["kind"] == "RAW＋JPEG":
+        if record["kind"] == "RAW＋JPEG" and not self.raw_button.isChecked():
             box = QMessageBox(self)
             box.setWindowTitle(tr("选择检查来源"))
             box.setText(tr("载入 JPEG 原始像素，还是完整解码并复核配对的 RAW？"))

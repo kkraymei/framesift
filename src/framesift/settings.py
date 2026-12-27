@@ -68,7 +68,7 @@ class SettingsDialog(QDialog):
         self.mode = self._from_group(main.mode_group)
         self.sensitivity = self._from_group(main.sensitivity_group)
         rows = [(tr("扫描模式"), self.mode), (tr("质量提示灵敏度"), self.sensitivity)]
-        for action in (main.recursive, main.auto_subject):
+        for action in (main.recursive, main.auto_subject, main.hardware):
             if action.isVisible():
                 rows.append(("", self._from_action(action)))
         scanning = self._card(tr("扫描"), rows)

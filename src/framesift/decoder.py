@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -31,8 +32,21 @@ except ImportError:
 # refuse absurd dimensions that would exhaust memory.
 Image.MAX_IMAGE_PIXELS = 600_000_000
 
-# Limit concurrent full-resolution RAW development to avoid unbounded RAM use on 60+ MP files.
-_RAW_LOCK = threading.Lock()
+
+
+def _full_slots() -> int:
+    """Full-resolution developments allowed at once; each needs about 1 GB at 60 MP."""
+    try:
+        memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError):  # not available on Windows
+        return 1
+    return 2 if memory >= 15 * 1024**3 else 1
+
+
+# Limit concurrent RAW development to avoid unbounded RAM use on 60+ MP files. Half-size
+# development takes about a quarter of the memory, so more of it may run in parallel.
+_RAW_FULL = threading.BoundedSemaphore(_full_slots())
+_RAW_HALF = threading.BoundedSemaphore(2 * _full_slots())
 _SRGB = ImageCms.createProfile("sRGB")
 _EXIF_NAMES = {
     271: "品牌",
@@ -230,27 +244,40 @@ def decode_raw(path: Path, full: bool = False, limit: int | None = None) -> Deco
         # Embedded previews are small; they need no global lock and can decode in parallel.
         with rawpy.imread(str(path)) as raw:
             return _embedded_preview(raw, raw_metadata, limit)
-    with _RAW_LOCK, rawpy.imread(str(path)) as raw:
-        try:
-            sensor = _sensor_stats(raw)
-        except Exception as exc:
-            sensor = {"sensor_note": f"此 RAW 无法进行饱和采样（{type(exc).__name__}）；显影仍可继续。"}
-        rgb = raw.postprocess(
-            use_camera_wb=True,
-            use_auto_wb=False,
-            no_auto_bright=True,
-            output_color=rawpy.ColorSpace.sRGB,
-            output_bps=8,
-            demosaic_algorithm=rawpy.DemosaicAlgorithm.AHD,
-            median_filter_passes=0,
-            half_size=False,
-        )
+    with rawpy.imread(str(path)) as raw:  # reads headers only; pixels are unpacked on first use
+        size = int(raw.sizes.width), int(raw.sizes.height)
+        # Each 2x2 sensor cell already holds all colours: when half the resolution covers the
+        # request, combining cells replaces interpolation and is several times faster.
+        half = bool(limit) and max(size) // 2 >= limit
+        with _RAW_HALF if half else _RAW_FULL:
+            return _develop(raw, raw_metadata, size, half, limit)
+
+
+def _develop(raw, raw_metadata: dict, size: tuple[int, int], half: bool, limit: int | None) -> Decoded:
+    try:
+        sensor = _sensor_stats(raw)
+    except Exception as exc:
+        sensor = {"sensor_note": f"此 RAW 无法进行饱和采样（{type(exc).__name__}）；显影仍可继续。"}
+    rgb = raw.postprocess(
+        use_camera_wb=True,
+        use_auto_wb=False,
+        no_auto_bright=True,
+        output_color=rawpy.ColorSpace.sRGB,
+        output_bps=8,
+        demosaic_algorithm=rawpy.DemosaicAlgorithm.AHD,
+        median_filter_passes=0,
+        half_size=half,
+    )
     image = Image.fromarray(rgb)
     metadata = {k: v for k, v in raw_metadata.items() if not k.startswith("_")}
-    metadata["原始像素"] = f"{image.width} × {image.height}"
+    if not half:
+        size = image.size
+    elif (size[0] >= size[1]) != (image.width >= image.height):
+        size = size[::-1]
+    metadata["原始像素"] = f"{size[0]} × {size[1]}"
     return Decoded(
         _fit(image, limit),
-        "RAW 完整解码",
+        "RAW 快速显影" if half else "RAW 完整解码",
         metadata,
         sensor,
         ["中性显影：拍摄白平衡、关闭自动提亮；不复刻索尼 IEDT 风格。"],

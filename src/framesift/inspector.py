@@ -341,7 +341,9 @@ class Inspector(QWidget):
             origin = tr("人工修正") if overridden else tr("自动识别")
             if not overridden and automatic.get("main_source") == "af":
                 origin += tr(" · 按相机对焦点选定")
-            self.subject_note.setText(origin + (f" · {say(automatic['note'])}" if automatic.get("note") else ""))
+            waiting = active.get("deferred") and not automatic and not overridden
+            self.subject_note.setText(tr("后台分析还没有轮到这张照片，主体和相关提示稍后出现。") if waiting else (
+                origin + (f" · {say(automatic['note'])}" if automatic.get("note") else "")))
             self.subject_reset.setVisible(overridden)
             metadata = [tr("{0}：{1}", say(k), v) for k, v in active.get("metadata", {}).items() if str(v).strip()]
             focus_point = af_summary(active)
@@ -457,7 +459,8 @@ class Inspector(QWidget):
         _clear_layout(self.composition_layout)
         data = record.get("composition") or {}
         if not data:
-            self.composition_frame.setText(tr("尚未分析构图；重新扫描后显示。"))
+            self.composition_frame.setText(
+                tr("后台分析中，构图稍后显示。") if record.get("deferred") else tr("尚未分析构图；重新扫描后显示。"))
             return
         frame = [say(part) for part in (data.get("aspect"), data.get("placement")) if part]
         if data.get("error"):

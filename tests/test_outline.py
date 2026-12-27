@@ -40,10 +40,12 @@ def test_outline_colours_follow_category_and_mark_main_and_cut_subjects():
     found = outline_subjects(subject)
     assert [item.colour for item in found] == [
         OUTLINE_COLOURS["飞机"], OUTLINE_COLOURS["人物"], OUTLINE_COLOURS["汽车"],
-        OUTLINE_COLOURS["动物"], OUTLINE_COLOURS["其他"],
-    ]
-    assert [item.main for item in found] == [True, False, False, False, False]
-    assert [item.sides for item in found] == [(), (), ("right",), (), ()]
+        OUTLINE_COLOURS["动物"],
+    ], "the umbrella is a prop here"
+    alone = outline_subjects({"detections": [detection([0.1, 0.1, 0.5, 0.5], 0.8, "雨伞")]})
+    assert [item.colour for item in alone] == [OUTLINE_COLOURS["其他"]]
+    assert [item.main for item in found] == [True, False, False, False]
+    assert [item.sides for item in found] == [(), (), ("right",), ()]
     assert len(set(OUTLINE_COLOURS.values()) | {OUTLINE_CUT}) == len(OUTLINE_COLOURS) + 1
     closeup = outline_subjects({"detections": [detection([0.0, 0.0, 1.0, 0.95])]})[0]
     assert closeup.main and closeup.sides == ()

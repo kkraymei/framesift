@@ -17,7 +17,7 @@ from .embedding import decode as _decode_vector
 from .i18n import say
 from .intent import group_intent
 from .review import evidence, technical
-from .similarity import _distance, _features
+from .similarity import _distance, _features, shooting_order
 from .subjects import ACTIONS, SUBJECTS
 
 FLAG_NAMES = {"blur": "疑似不清晰", "overexposed": "疑似高光截断", "underexposed": "疑似暗部不足"}
@@ -33,7 +33,7 @@ FLAG_NAMES.update(
 # Findings that do not stop a photo from being suggested as a replacement.
 _ACCEPTABLE = {"cut_slight"}
 SORTS = {"default": "默认顺序", "technical": "技术分优先", "sharpness": "清晰度优先", "issues": "问题照片优先", "rating": "星级优先",
-         "score": "作品分优先"}
+         "score": "作品分优先", "time": "拍摄顺序"}
 UNSET_ACTION = "未确定动作"
 
 
@@ -161,8 +161,31 @@ class Library:
         if index is not None:
             self._apply_intent(self.groups[index])
 
+    def update_records(self, updates: dict[str, dict]):
+        """Merge fields analysed later into existing records, then re-read the affected bursts."""
+        touched = set()
+        for identity, fields in updates.items():
+            record = self.by_id.get(identity)
+            if record is not None:
+                record.update(fields)
+                touched.add(self.group_of(identity))
+        for index in touched - {None}:
+            self._apply_intent(self.groups[index])
+
     def set_groups(self, groups: list[list[str]]):
-        self.groups = [list(g) for g in groups if len(g) > 1]
+        """Members, and groups by their first photo, are kept in shooting order.
+
+        Grouping returns IDs, which are path hashes: their own order is arbitrary. The first
+        photo of a group is also its representative. IDs without a record yet (groups are
+        restored before their records) stay last until ``set_records`` orders them.
+        """
+
+        def order(identity: str) -> tuple:
+            record = self.by_id.get(identity)
+            return (1,) if record is None else (0, *shooting_order(record))
+
+        ordered = [sorted(g, key=order) for g in groups if len(g) > 1]
+        self.groups = sorted(ordered, key=lambda g: order(g[0]))
         self._group_of = {identity: index for index, group in enumerate(self.groups) for identity in group}
         for record in self.records:
             record.pop("_group", None)
@@ -285,6 +308,8 @@ class Library:
                 return (usable, -(result["score"] if result["score"] is not None else result["estimate"] or 0))
 
             return sorted(values, key=rank)
+        if sort == "time":
+            return sorted(values, key=shooting_order)
         if sort == "technical":
             return sorted(values, key=lambda r: -(technical(r) or 0))
         if sort == "sharpness":

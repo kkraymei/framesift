@@ -146,6 +146,10 @@ class Store:
             if not self._batch_depth:
                 self.db.commit()
 
+    def flush(self):
+        """Commit an open batch so far, so another connection's writes (marks) need not wait."""
+        self.db.commit()
+
     def register_root(self, root: Path):
         root = root.resolve(strict=True)
         validate_separation(root, self.directory)

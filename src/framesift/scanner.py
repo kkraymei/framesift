@@ -6,6 +6,12 @@ CPU cores without the pickling and memory cost of worker processes. Results are
 consumed in discovery order on the calling thread, which alone touches the
 database and the thumbnail folder; workers return thumbnail bytes in memory, so a
 cancelled scan never leaves half-written files behind.
+
+A scan can also run in two stages. ``scan(defer=True)`` only does what browsing and
+grouping need (preview, measurements, grouping features) and marks its records
+``deferred``; ``complete`` then adds subjects, faces, composition and the native AF
+patch while the photos are already being reviewed. Grouping never uses the second
+stage, so groups and their order do not change under the user.
 """
 
 from __future__ import annotations
@@ -14,16 +20,18 @@ import hashlib
 import io
 import os
 import threading
+import time
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
-from . import afpoint, afsharp, composition, embedding
+from . import accel, afpoint, afsharp, composition, embedding
 from .analysis import analyze
 from .decoder import Original, decode_asset
 from .discovery import discover
-from .models import Asset
+from .models import Asset, from_record
+from .similarity import shooting_order
 from .storage import Store
 from .subjects import VERSION, SubjectRecognizer
 
@@ -38,6 +46,11 @@ def default_workers() -> int:
     return max(2, min(8, (os.cpu_count() or 2) - 1))
 
 
+def background_workers() -> int:
+    """Half the scan's threads, so that the interface and photo loading stay responsive."""
+    return max(1, default_workers() // 2)
+
+
 class _Recognizer:
     """Load the shared ONNX recognizer once; a load failure is reported per photo, not retried."""
 
@@ -49,14 +62,15 @@ class _Recognizer:
             raise RuntimeError(self.error)
         factory = SubjectRecognizer  # resolved at call time so tests can replace it
         with _recognizer_lock:
-            recognizer = _recognizers.get(factory)
+            key = (factory, accel.enabled())  # switching acceleration needs new sessions
+            recognizer = _recognizers.get(key)
             if recognizer is None:
                 try:
                     recognizer = factory()
                 except Exception as exc:
                     self.error = str(exc)
                     raise
-                _recognizers[factory] = recognizer
+                _recognizers[key] = recognizer
             return recognizer
 
     def classify(self, image, full=None, af_point=None) -> dict:
@@ -108,7 +122,7 @@ def _original(asset: Asset, mode: str) -> Original:
 
 def _analyse(
     asset: Asset, fingerprint: str, mode: str, sensitivity: float, recognizer: _Recognizer | None,
-    embedder: _Embedder | None = None,
+    embedder: _Embedder | None = None, defer: bool = False,
 ):
     record = asset.as_dict()
     try:
@@ -126,11 +140,11 @@ def _analyse(
                 subject = recognizer.classify(decoded.image, original)
             else:
                 subject = recognizer.classify(decoded.image, original, af_point=point)
-        arrangement = composition.safe_analyse(decoded.image, subject)
+        arrangement = {} if defer else composition.safe_analyse(decoded.image, subject)
         features = embedder.embed(decoded.image) if embedder else None
         thumbnail = _thumbnail(decoded.image)
         point = (af or {}).get("point")
-        patch = afsharp.from_original(original, point) if point is not None else None
+        patch = afsharp.from_original(original, point) if point is not None and not defer else None
         # Canonical preview digest is a decoded-image equality aid, not a file-hash claim.
         digest = hashlib.sha256(decoded.image.tobytes() + str(decoded.image.size).encode()).hexdigest()
         record.update(
@@ -142,6 +156,7 @@ def _analyse(
             metadata=decoded.metadata,
             warnings=decoded.warnings,
             pixel_digest=digest,
+            deferred=defer,
             error=None,
         )
         if patch is not None:
@@ -219,6 +234,15 @@ def _refresh(
     return updates
 
 
+def _stale(record: dict, recognize) -> tuple[bool, bool, bool]:
+    """Whether a record's (subject, composition, native AF patch) must be analysed."""
+    subject = bool(recognize) and (record.get("subject") or {}).get("version") != VERSION
+    # A new subject moves what the composition is read from, so it is redone too.
+    layout = subject or (record.get("composition") or {}).get("version") != composition.VERSION
+    patch = bool((record.get("af") or {}).get("point")) and not afsharp.current(record)
+    return subject, layout, patch
+
+
 def _done(value) -> Future:
     future: Future = Future()
     future.set_result(value)
@@ -236,12 +260,14 @@ def scan(
     sensitivity: float = 1.0,
     workers: int | None = None,
     recognize: bool = True,
+    defer: bool = False,
 ) -> tuple[list[dict], list[str], bool]:
+    """Scan ``root``. With ``defer``, records that still need :func:`complete` are marked."""
     cancel = cancel or threading.Event()
     store = Store(data_dir, source_root=root)
     records: list[dict] = []
     errors: list[str] = []
-    recognizer = _Recognizer() if recognize else None
+    recognizer = _Recognizer() if recognize and not defer else None
     embedder = _Embedder() if embedding.available() else None
     workers = workers or default_workers()
     try:
@@ -271,20 +297,21 @@ def scan(
                     pending.append((asset, fingerprint, "fresh", _done((failure, None))))
                     return True
                 if cached is None:
-                    future = pool.submit(_analyse, asset, fingerprint, mode, sensitivity, recognizer, embedder)
+                    future = pool.submit(_analyse, asset, fingerprint, mode, sensitivity, recognizer, embedder, defer)
                     pending.append((asset, fingerprint, "fresh", future))
                     return True
                 if not afpoint.current(cached):
                     # Read from the file header alone: no decode, so it is filled in here.
                     cached["af"] = afpoint.safe_analyse(asset)
                     store.save_fields(asset.id, {"af": cached["af"]})
-                stale_subject = recognizer and (cached.get("subject") or {}).get("version") != VERSION
                 stale_features = embedder and not embedder.error and not embedding.current(cached)
-                stale_patch = bool((cached.get("af") or {}).get("point")) and not afsharp.current(cached)
-                # A new subject moves what the composition is read from, so it is redone too.
-                stale_layout = bool(stale_subject) or (cached.get("composition") or {}).get(
-                    "version"
-                ) != composition.VERSION
+                stale_subject, stale_layout, stale_patch = _stale(cached, recognize)
+                waiting = defer and (stale_subject or stale_layout or stale_patch)
+                if waiting:
+                    stale_subject = stale_layout = stale_patch = False
+                if bool(cached.get("deferred")) != waiting:
+                    cached["deferred"] = waiting
+                    store.save_fields(asset.id, {"deferred": waiting})
                 if stale_subject or stale_features or stale_layout or stale_patch:
                     future = pool.submit(
                         _refresh, asset, recognizer if stale_subject else None,
@@ -302,6 +329,7 @@ def scan(
             while len(pending) < window and enqueue():
                 pass
             completed = 0
+            flushed = time.monotonic()
             while pending and not cancel.is_set():
                 asset, fingerprint, kind, future = pending.popleft()
                 outcome = future.result()
@@ -323,6 +351,10 @@ def scan(
                 else:
                     record = outcome
                     store.associate(root, asset.id)
+                # Marks and ratings can be set during a scan: do not hold the write lock.
+                if kind != "cached" or time.monotonic() - flushed > 0.1:
+                    store.flush()
+                    flushed = time.monotonic()
                 records.append(record)
                 completed += 1
                 progress(completed, total, asset.primary.name)
@@ -334,5 +366,76 @@ def scan(
         stopped = cancel.is_set()
         progress(len(records), total, "扫描已取消，已完成结果已保存" if stopped else "扫描完成")
         return records, errors, stopped
+    finally:
+        store.close()
+
+
+def complete(
+    data_dir: Path,
+    records: list[dict],
+    mode: str = "balanced",
+    cancel: threading.Event | None = None,
+    progress: Callable[[int, int], None] = lambda *_: None,
+    ready: Callable[[str, dict], None] = lambda *_: None,
+    workers: int | None = None,
+    recognize: bool = True,
+) -> tuple[list[str], int]:
+    """Second stage of a deferred scan: analyse what ``records`` lack, in shooting order.
+
+    ``ready`` receives each photo's ID and only its new fields, already stored, so marks made
+    in the meantime are never overwritten. Photos that cannot be reached (an unplugged disk)
+    stay marked for the next time. Returns the errors and how many photos remain.
+    """
+    cancel = cancel or threading.Event()
+    recognizer = _Recognizer() if recognize else None
+    queue = deque(sorted(
+        (r for r in records if not r.get("error") and (r.get("deferred") or any(_stale(r, recognize)))),
+        key=shooting_order,
+    ))
+    total, finished = len(queue), 0
+    errors: list[str] = []
+    workers = workers or background_workers()
+    store = Store(data_dir)
+
+    def work(record: dict) -> dict | None:
+        asset = from_record(record)
+        if cancel.is_set() or not asset.primary.is_file():
+            return None
+        subject, layout, patch = _stale(record, recognize)
+        fields: dict = {}
+        if subject or layout or patch:
+            fields = _refresh(
+                asset, recognizer if subject else None, None, record.get("metadata") or {}, record.get("subject") or {},
+                layout, record.get("af") or {}, patch, mode,
+            )
+            if not asset.primary.is_file():
+                return None
+        return {**fields, "deferred": False}
+
+    try:
+        progress(0, total)
+        pending: deque[tuple[dict, Future]] = deque()
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="framesift-complete") as pool:
+            while pending or (queue and not cancel.is_set()):
+                while queue and len(pending) < workers * 2 and not cancel.is_set():
+                    record = queue.popleft()
+                    pending.append((record, pool.submit(work, record)))
+                if not pending:
+                    break
+                record, future = pending.popleft()
+                # Once stopped, only photos already being analysed are finished and kept.
+                if cancel.is_set() and future.cancel():
+                    continue
+                try:
+                    fields = future.result()
+                except Exception as exc:
+                    errors.append(f"{Path(record['primary']).name}: {type(exc).__name__}: {exc}")
+                    fields = {"deferred": False}
+                if fields is not None:
+                    store.save_fields(record["id"], fields)
+                    finished += 1
+                    ready(record["id"], fields)
+                    progress(finished, total)
+        return errors, total - finished
     finally:
         store.close()

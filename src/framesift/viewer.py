@@ -52,15 +52,20 @@ def outline_subjects(subject: dict | None, limit: int = 12) -> list[Outline]:
     """An outline for each confident detection, dominant subject first.
 
     A low-confidence first detection is a tentative guess, not a subject worth tracing.
-    The same 0.4 score floor applies to it as to every other subject.
+    The same 0.4 score floor applies to it as to every other subject. Props and furniture
+    are only traced when the photo's main subject is such an object itself.
     """
+    from .fusion import PRINCIPAL
     from .review import touching
     from .subjects import category
 
     detections = (subject or {}).get("detections") or []
     found = []
+    objects = not detections or category(detections[0].get("label", "")) not in PRINCIPAL
     for index, detection in enumerate(detections[:limit]):
         if detection.get("score", 0) < 0.4:
+            continue
+        if not objects and category(detection.get("label", "")) not in PRINCIPAL:
             continue
         box = detection["box"]
         left, top, right, bottom = box

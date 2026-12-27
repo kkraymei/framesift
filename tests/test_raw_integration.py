@@ -20,7 +20,7 @@ def test_real_sony_raw_preview_full_and_source_integrity():
     preview = decode_raw(path, full=False, limit=1600)
     full = decode_raw(path, full=True, limit=1600)
     assert preview.source == "RAW 内嵌预览"
-    assert full.source == "RAW 完整解码"
+    assert full.source == "RAW 快速显影"
     assert max(preview.image.size) <= 1600 and max(full.image.size) <= 1600
     assert 0 <= full.sensor["raw_highlight_ratio"] <= 1
     assert full.sensor["raw_channel_clipping"]

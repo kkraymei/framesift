@@ -151,7 +151,8 @@ def four(application, tmp_path):
     window.set_root(photos)
     window.start_scan()
     drain(application, window)
-    identities = sorted(r["id"] for r in window.records)
+    # In shooting order (no capture times here, so by path): groups keep that order too.
+    identities = [r["id"] for r in sorted(window.records, key=lambda r: r["primary"])]
     window.library.set_groups([identities[:2], identities[2:]])
     window.persist_groups()
     window.refresh()
@@ -275,6 +276,38 @@ def test_merge_split_and_manual_flag(application, four):
     window.split_selected()
     assert all(identities[0] not in group for group in window.groups)
     assert window.store.get_setting(f"groups:{window.root}") == window.groups
+
+
+def test_raw_switch_develops_paired_photos_and_returns_to_the_jpeg(application, tmp_path):
+    pytest.importorskip("rawpy")
+    from test_raw_develop import write_dng
+
+    photos = tmp_path / "raw"
+    photos.mkdir()
+    make_scene(photos / "a.jpg")
+    make_scene(photos / "b.jpg")
+    write_dng(photos / "a.dng")
+    window = MainWindow(Store(tmp_path / "data"))
+    window.show()
+    window.set_root(photos)
+    window.start_scan()
+    drain(application, window)
+    window.gallery.select(window.gallery.order())
+    window.compare_selected()
+    drain(application, window)
+    switch = window.compare.raw_button
+
+    def captions():
+        return ["RAW" in panel.caption.text() for panel in window.panels]
+
+    assert switch.isVisible() and captions() == [False, False]
+    switch.click()
+    drain(application, window)
+    assert captions() == [True, False], "a photo without RAW keeps its JPEG"
+    switch.click()
+    drain(application, window)
+    assert captions() == [False, False]
+    window.close()
 
 
 @pytest.fixture

@@ -67,6 +67,38 @@ DARK_SUBJECT = 40  # subject luma below which detail is mostly lost (silhouette)
 _VISIBLE = 0.5
 
 
+PEER_SIZE = 0.45  # smaller people, vehicles or faces than this share of the main one are background
+
+
+def is_peer(box, main) -> bool:
+    """Whether a box is comparable in size to the main subject's, rather than a bystander's.
+
+    The longer relative side decides, so a companion half out of the frame still counts."""
+    width, height = max(1e-6, main[2] - main[0]), max(1e-6, main[3] - main[1])
+    return max((box[2] - box[0]) / width, (box[3] - box[1]) / height) >= PEER_SIZE
+
+
+def foreground_faces(found, subject) -> list[dict]:
+    """Faces worth judging: those not much smaller than the main person's (or the largest) face."""
+
+    def size(face):
+        return face["box"][3] - face["box"][1]
+
+    if not found:
+        return []
+    reference = found
+    if subject.get("primary") == "人物" and subject.get("detections"):
+        left, top, right, bottom = subject["detections"][0]["box"]
+        own = [
+            face for face in found
+            if left <= (face["box"][0] + face["box"][2]) / 2 <= right
+            and top <= (face["box"][1] + face["box"][3]) / 2 <= bottom
+        ]
+        reference = own or found
+    largest = max(map(size, reference))
+    return [face for face in found if size(face) >= PEER_SIZE * largest]
+
+
 def touching(box, margin: float = _EDGE) -> list[str]:
     left, top, right, bottom = box
     return [side for side, gap in zip(SIDES, (left, top, 1 - right, 1 - bottom)) if gap <= margin]
@@ -236,6 +268,8 @@ def completeness(rgb, subject) -> tuple[dict, list[str]]:
     for detection in detections[1:12]:
         if detection["label"] != main["label"] or detection["score"] < 0.4:
             continue
+        if not is_peer(detection["box"], main["box"]):
+            continue  # passers-by at the edge are not part of the picture's subject
         edge = touching(detection["box"])
         if edge:
             found = segment(lab, detection["box"])
@@ -514,18 +548,24 @@ def enrich(image, subject, full=None):
         flags.append("noise")
     found = faces(rgb, full) if "人物" in subject["labels"] or subject["primary"] in ("待确认", "其他") else []
     review["faces"] = found
+    judged = foreground_faces(found, subject)
     for label, key in [
         ("疑似闭眼", "closed"),
         ("疑似半闭眼", "half"),
         ("遮挡或角度待查", "blocked"),
         ("眼部待确认", "uncertain"),
     ]:
-        if any(f["state"] == label for f in found):
+        if any(f["state"] == label for f in judged):
             flags.append(key)
     people = [d for d in subject["detections"] if d["label"] == "人物" and d["score"] >= 0.55]
+    if people:
+        principal = subject["detections"][0]
+        if principal["label"] != "人物":
+            principal = max(people, key=lambda d: (d["box"][2] - d["box"][0]) * (d["box"][3] - d["box"][1]))
+        people = [d for d in people if is_peer(d["box"], principal["box"])]
     if len(people) > len(found):
         flags.append("missing")
-    if found and any(f["score"] is not None and f["score"] < 26 for f in found):
+    if any(f["score"] is not None and f["score"] < 26 for f in judged):
         flags.append("soft_face")
     if not subject["detections"] or subject["confidence"] < 0.45:
         return
