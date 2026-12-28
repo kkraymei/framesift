@@ -111,6 +111,23 @@ def _rated_jpeg(data: bytes, rating: int) -> bytes:
     return b"\xff\xd8" + b"".join(segments) + tail
 
 
+def _supported(path: Path) -> bool:
+    suffix = path.suffix.lower()
+    return suffix in RAW_EXTENSIONS - {".dng"} or suffix in JPEG_EXTENSIONS
+
+
+def outline(records: list[dict]) -> dict[str, int]:
+    """What an export of these photos will hold, from their names alone."""
+    readable = [r for r in records if not r.get("error")]
+    files = {Path(name) for r in readable for name in r["paths"]}
+    return {
+        "photos": sum(any(_supported(Path(name)) for name in r["paths"]) for r in readable),
+        "files": sum(map(_supported, files)),
+        "unsupported": sum(not _supported(path) for path in files),
+        "unreadable": len(records) - len(readable),
+    }
+
+
 def export_rated_copies(records: list[dict], source_root: Path, destination: Path) -> dict:
     """Return copied asset count and skipped names; sidecars do not count as assets.
 

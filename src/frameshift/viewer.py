@@ -580,6 +580,7 @@ class PhotoPanel(QFrame):
         self.record = record
         self.loading = False
         self.load_token = 0
+        self.candidate = False  # kept in an earlier round, compared again in this one
         self.setObjectName("photoPanel")
         self.setProperty("active", False)
         layout = QVBoxLayout(self)
@@ -590,11 +591,19 @@ class PhotoPanel(QFrame):
         row = QHBoxLayout(heading)
         row.setContentsMargins(10, 6, 10, 6)
         row.setSpacing(8)
+        # The same number as in the filmstrip, so a photo can be found in both.
+        self.number = label("", "panelNumber")
+        self.number.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.number.hide()
+        row.addWidget(self.number)
         self.title = label(Path(record["primary"]).name)
         title_font = QFont(self.title.font())
         title_font.setWeight(QFont.Weight.DemiBold)
         self.title.setFont(title_font)
         row.addWidget(self.title, 1)
+        self.role = label("", "panelRole")
+        self.role.hide()
+        row.addWidget(self.role)
         self.kind = label(record["kind"], "caption")
         row.addWidget(self.kind)
         self.badge = _Badge()
@@ -612,8 +621,19 @@ class PhotoPanel(QFrame):
     def refresh(self):
         self.badge.set_state(self.record.get("mark", ""), self.record.get("rating", 0))
 
+    def set_number(self, number: int):
+        self.number.setText(str(number))
+        self.number.setVisible(number > 0)
+
     def set_active(self, active: bool):
         self.setProperty("active", active)
+        names = [tr("当前")] * active + [tr("上轮保留")] * self.candidate
+        self.role.setText(" · ".join(names))
+        self.role.setVisible(bool(names))
+        self.setAccessibleName(" · ".join([self.number.text(), self.title.text(), *names]))
+        self.number.setProperty("active", active)
+        self.number.style().unpolish(self.number)
+        self.number.style().polish(self.number)
         self.style().unpolish(self)
         self.style().polish(self)
 
@@ -622,9 +642,14 @@ PANEL_STYLE = """
 QFrame#photoPanel {{ background: {photo_bg}; border: 1px solid {separator}; border-radius: 10px; }}
 QFrame#photoPanel[active="true"] {{ border: 2px solid {accent}; }}
 QWidget#photoHeading {{ background: transparent; }}
+QLabel[role="panelNumber"] {{ background: {secondary}; color: {photo_bg}; border-radius: 9px; min-width: 18px;
+  max-width: 18px; min-height: 18px; max-height: 18px; font-size: 11px; font-weight: 700; }}
+QLabel[role="panelNumber"][active="true"] {{ background: {accent}; color: {accent_text}; }}
+QLabel[role="panelRole"] {{ color: {accent}; font-size: 11px; font-weight: 600; }}
 """
 
 
 def panel_style() -> str:
     p = theme.current()
-    return PANEL_STYLE.format(photo_bg=p.photo_bg, separator=p.separator, accent=p.accent)
+    return PANEL_STYLE.format(photo_bg=p.photo_bg, separator=p.separator, accent=p.accent,
+                              accent_text=p.accent_text, secondary=p.secondary)

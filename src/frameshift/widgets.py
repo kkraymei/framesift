@@ -68,6 +68,19 @@ class ElidedLabel(QLabel):
         painter.drawText(self.rect(), int(self.alignment() | Qt.AlignmentFlag.AlignVCenter), text)
 
 
+class AdaptiveBar(QWidget):
+    """A row of controls that is told when its width no longer fits, so it can use a second line."""
+
+    def __init__(self, arrange):
+        super().__init__()
+        self.arrange = arrange  # called with the new width
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.arrange(event.size().width())
+
+
 def button(text: str = "", icon_name: str | None = None, *, accent=False, flat=False, tip="") -> QPushButton:
     widget = QPushButton(text)
     if icon_name:
@@ -90,12 +103,25 @@ def link_button(text: str, tip: str = "") -> QPushButton:
     return widget
 
 
+def set_accent(widget: QPushButton, icon_name: str | None, accent: bool) -> None:
+    """Move the filled look between buttons, so that one of them is always the next step."""
+    if bool(widget.property("accent")) == accent:
+        return
+    widget.setProperty("accent", accent)
+    if icon_name:
+        widget.setIcon(icon(icon_name, "accent_text" if accent else None))
+    restyle(widget)
+
+
 def tool_button(icon_name: str, tip: str, text: str = "", checkable=False) -> QToolButton:
     widget = QToolButton()
     widget.setIcon(icon(icon_name))
     widget.setIconSize(ICON_SIZE)
     widget.setToolTip(tip)
-    widget.setAccessibleName(tip)  # the icon alone says nothing to VoiceOver
+    # The icon alone says nothing to a screen reader; a short name reads better than the tip.
+    widget.setAccessibleName(text or tip)
+    if text:
+        widget.setAccessibleDescription(tip)
     widget.setProperty("flat", True)
     widget.setCheckable(checkable)
     widget.setAutoRaise(True)

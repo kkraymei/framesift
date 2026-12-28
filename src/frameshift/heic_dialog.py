@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QVBoxLayout
 
+from .export_dialog import photo_choices
 from .heic import SIZES, raw_only
 from .i18n import tr
 from .settings import fit_height
@@ -19,16 +20,9 @@ class HeicDialog(QDialog):
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(18)
 
-        shown = [main.by_id[i] for i in main.gallery.order() if i in main.by_id]
         self.photos = PopUpButton()
-        for text, records in (
-            (tr("所选 {0} 张", len(main.selected_records())), main.selected_records()),
-            (tr("当前显示的 {0} 张", len(shown)), [] if main.comparing else shown),
-            (tr("标为保留的 {0} 张", len(kept := [r for r in main.records if r.get("mark") == "keep"])), kept),
-            (tr("全部 {0} 张", len(main.records)), main.records),
-        ):
-            if records:
-                self.photos.addItem(text, list(records))
+        for _, text, records in photo_choices(main):
+            self.photos.addItem(text, records)
         self.size = PopUpButton()
         for key, text in zip(SIZES, (tr("实际大小"), tr("大（长边 1280）"), tr("中（长边 640）"), tr("小（长边 320）"))):
             self.size.addItem(text, key)

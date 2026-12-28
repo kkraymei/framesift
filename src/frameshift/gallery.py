@@ -2,7 +2,7 @@
 
 Only rows intersecting the viewport are painted, so tens of thousands of photos cost
 no widgets at all. Sections (similar groups, subject buckets) have collapsible headers
-with a first-photo preview and a one-click "对比" action. Selection follows desktop
+with a first-photo preview, the group's progress and a one-click compare action. Selection follows desktop
 conventions: click, Ctrl/⌘-click to toggle, Shift-click/arrow for ranges.
 """
 
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QAbstractScrollArea, QFrame
 
 from . import theme
 from .advice import CATEGORY_MARKS
+from .culling import DONE, NEW, REVIEW, ROUND, tally
 from .i18n import say, tr
 from .icons import paint_icon
 from .judging import score_label
@@ -243,6 +244,30 @@ class Gallery(QAbstractScrollArea):
         elif rect.bottom() > self.viewport().height():
             bar.setValue(int(top + rect.height() - self.viewport().height() + 8))
 
+    # ----- group headers ----------------------------------------------------------------------
+    def _progress(self, section: Section):
+        return tally(section.members or section.ids, self.records)
+
+    def _action_text(self, section: Section) -> str:
+        """The header button always works on the whole group, whatever is selected."""
+        shown = tally(section.ids, self.records)
+        if not shown.unmarked:
+            return tr("重新对比")
+        if shown.marked:
+            return tr("继续对比 · 剩 {0} 张", shown.unmarked)
+        return tr("对比 {0} 张", shown.total) if shown.total <= ROUND else tr("逐批对比 {0} 张", shown.total)
+
+    @staticmethod
+    def _state_text(progress) -> tuple[str, str]:
+        """State of a group and the colour role of its label."""
+        if progress.state == NEW:
+            return tr("尚未挑选"), ""
+        if progress.state == DONE:
+            return tr("保留 {0} 张，忽略 {1} 张", progress.keep, progress.ignore), "green"
+        if progress.state == REVIEW:
+            return tr("{0} 张待检查", progress.review), "orange"
+        return tr("已处理 {0}/{1} 张", progress.marked, progress.total), "accent"
+
     # ----- hit testing ------------------------------------------------------------------------
     def _block_at(self, y: float) -> _Block | None:
         content_y = y + self.verticalScrollBar().value()
@@ -261,7 +286,7 @@ class Gallery(QAbstractScrollArea):
         if section.level == 1:
             parts["chevron"] = QRectF(MARGIN - 4, top + block.height / 2 - 10, 20, 20)
             if section.is_group and section.ids:
-                text = QFontMetrics(theme.font(12, QFont.Weight.DemiBold)).horizontalAdvance(tr("对比"))
+                text = QFontMetrics(theme.font(12, QFont.Weight.DemiBold)).horizontalAdvance(self._action_text(section))
                 size = text + 42  # icon, gap and equal padding on both sides
                 parts["compare"] = QRectF(width - MARGIN - size, top + block.height / 2 - 13, size, 26)
         return parts
@@ -297,11 +322,24 @@ class Gallery(QAbstractScrollArea):
             self.viewport().update()
             if hit and hit[0] == "tile":
                 record = self.records(hit[1]) or {}
-                self.viewport().setToolTip("\n".join(record.get("paths", [])))
+                self.viewport().setToolTip("\n".join([*record.get("paths", []), *self._difference_tip(hit[1])]))
             elif hit and hit[0] == "header" and hit[2] == "compare":
-                self.viewport().setToolTip(tr("并排对比此组前 4 张；组内已选 2–4 张时对比所选"))
+                self.viewport().setToolTip(
+                    tr("每轮并排最多 4 张，保留的一张与剩下的照片继续比较，直到整组看完。组内只选中一张时从它开始。")
+                )
             else:
                 self.viewport().setToolTip("")
+
+    def _difference_tip(self, identity: str) -> list[str]:
+        section = self.section_of(identity)
+        if section is None or not section.is_group:
+            return []
+        if identity == section.representative:
+            return [tr("比较基准：组内其他照片的差异都以它为准，不代表它最好。")]
+        difference = section.differences.get(identity)
+        if difference is None:
+            return []
+        return [tr("与比较基准的差异 {0:.1f}：越小越相似，与技术分和星级无关。", difference)]
 
     def leaveEvent(self, event):
         self._hover = None
@@ -497,17 +535,22 @@ class Gallery(QAbstractScrollArea):
             x += 56
         painter.setPen(p.q("label"))
         painter.setFont(theme.font(theme.FONT_HEADLINE, QFont.Weight.DemiBold))
-        painter.drawText(QPointF(x, top + block.height / 2 - 2), say(section.title))
+        title = say(section.title)
+        painter.drawText(QPointF(x, top + block.height / 2 - 2), title)
+        if section.is_group:
+            state, role = self._state_text(self._progress(section))
+            painter.setFont(theme.font(theme.FONT_CAPTION, QFont.Weight.DemiBold if role else QFont.Weight.Normal))
+            painter.setPen(p.q(role or "secondary"))
+            left = x + QFontMetrics(theme.font(theme.FONT_HEADLINE, QFont.Weight.DemiBold)).horizontalAdvance(title) + 10
+            right = parts["compare"].left() if "compare" in parts else self.viewport().width() - MARGIN
+            state = QFontMetrics(painter.font()).elidedText(state, Qt.TextElideMode.ElideRight, int(max(right - left - 10, 0)))
+            painter.drawText(QPointF(left, top + block.height / 2 - 2), state)
         painter.setPen(p.q("secondary"))
         painter.setFont(theme.font(theme.FONT_CAPTION))
         count = tr("{0} 张", len(section.ids)) if len(section.ids) == section.total else tr("{0} / {1} 张", len(section.ids), section.total)
         detail = count
         if section.is_group and representative is not None:
-            detail += tr("  ·  首图 {0}", Path(representative['primary']).name)
-            marks = [self.records(i) or {} for i in section.ids]
-            kept = sum(r.get("mark") == "keep" for r in marks)
-            if kept:
-                detail += tr("  ·  已保留 {0}", kept)
+            detail += tr("  ·  比较基准 {0}", Path(representative['primary']).name)
             if section.note:
                 detail += f"  ·  {say(section.note)}"
         room = (parts["compare"].left() if "compare" in parts else self.viewport().width() - MARGIN) - x - 10
@@ -524,7 +567,7 @@ class Gallery(QAbstractScrollArea):
             painter.setPen(color)
             painter.setFont(theme.font(12, QFont.Weight.DemiBold))
             painter.drawText(rect.adjusted(30, 0, 0, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                             tr("对比"))
+                             self._action_text(section))
 
     def _draw_pixmap(self, painter: QPainter, rect: QRectF, pixmap, p, radius=7, fill=False, bottom=False):
         path = QPainterPath()
@@ -659,9 +702,11 @@ class Gallery(QAbstractScrollArea):
                        color=p.q(role) if role else None)
         if section.is_group:
             if identity == section.representative:
-                self._pill(painter, bounds.left() + 6, bounds.bottom() - 23, tr("首图"), p)
+                self._pill(painter, bounds.left() + 6, bounds.bottom() - 23, tr("比较基准"), p)
             else:
                 difference = section.differences.get(identity)
                 text = tr("差异 —") if difference is None else tr("差异 {0:.1f}", difference)
+                if bounds.width() >= 150 and difference is not None:
+                    text = tr("与基准差异 {0:.1f}", difference)
                 self._pill(painter, bounds.right() - 6, bounds.bottom() - 23, text, p, align_right=True)
 

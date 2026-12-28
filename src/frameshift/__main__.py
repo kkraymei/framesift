@@ -132,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     if options.folder:
         try:
             window.set_root(Path(options.folder))
-            QTimer.singleShot(0, window.start_scan)
+            QTimer.singleShot(0, lambda: window.start_scan(ask=not options.smoke_test))
         except Exception as exc:
             if options.smoke_test:
                 raise

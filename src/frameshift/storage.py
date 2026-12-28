@@ -183,6 +183,12 @@ class Store:
             return None
         return result
 
+    def fingerprints(self, root: Path) -> dict[str, str]:
+        return dict(self.db.execute(
+            "SELECT a.id, a.fingerprint FROM assets a JOIN root_assets m ON a.id=m.id WHERE m.root=?",
+            (str(root.resolve()),),
+        ))
+
     def save(self, root: Path, fingerprint: str, record: dict):
         data = {
             k: v

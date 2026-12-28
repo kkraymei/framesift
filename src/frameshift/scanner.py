@@ -23,7 +23,7 @@ from . import afpoint, afsharp, composition, embedding
 from .analysis import analyze
 from .decoder import Original, decode_asset
 from .discovery import discover
-from .models import Asset
+from .models import Asset, from_record
 from .storage import Store
 from .subjects import VERSION, SubjectRecognizer
 
@@ -223,6 +223,34 @@ def _done(value) -> Future:
     future: Future = Future()
     future.set_result(value)
     return future
+
+
+def rescan_share(
+    store: Store, root: Path, records: list[dict], mode: str, sensitivity: float, recognize: bool, sample: int = 60,
+) -> tuple[float, float]:
+    """The estimated shares of known photos the next scan analyses anew and only completes.
+
+    Checks an even sample, as every check asks the disk for a file's size and date."""
+    if not records:
+        return 0.0, 0.0
+    stored = store.fingerprints(root)
+    chosen = records[:: -(-len(records) // sample)]
+    features = embedding.available()
+    fresh = partial = 0
+    for record in chosen:
+        try:
+            same = stored.get(record["id"]) == from_record(record).fingerprint(mode, sensitivity)
+        except OSError:
+            continue  # gone or unreadable: the scan reports it
+        if not same or record.get("error"):
+            fresh += 1
+        elif (
+            (recognize and (record.get("subject") or {}).get("version") != VERSION)
+            or (record.get("composition") or {}).get("version") != composition.VERSION
+            or (features and not embedding.current(record))
+        ):
+            partial += 1
+    return fresh / len(chosen), partial / len(chosen)
 
 
 def scan(
