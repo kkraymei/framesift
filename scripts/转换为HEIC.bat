@@ -7,6 +7,6 @@ set "PY=%ROOT%\.runtime\python\python.exe"
 if not exist "%PY%" set "PY=%ROOT%\.venv\Scripts\python.exe"
 if not exist "%PY%" set "PY=python"
 set "PYTHONPATH=%ROOT%\src;%PYTHONPATH%"
-"%PY%" -m frameshift.heic -r %*
+"%PY%" -m framesift.heic -r %*
 echo.
 pause

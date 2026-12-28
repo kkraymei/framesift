@@ -1,12 +1,12 @@
-# FrameShift 1.0.0 — licensing and corresponding source
+# FrameSift 1.0.0 — licensing and corresponding source
 
-Copyright (c) 2026 FrameShift contributors.
+Copyright (c) 2026 FrameSift contributors.
 
-FrameShift is free software distributed under the GNU Affero General Public
+FrameSift is free software distributed under the GNU Affero General Public
 License, version 3 only (AGPL-3.0-only), without warranty. See LICENSE.
 The complete application source, build scripts, model files and model
 provenance for this release are available at
-https://github.com/kkraymei/frameshift/tree/v1.0.0 .
+https://github.com/kkraymei/framesift/tree/v1.0.0 .
 
 Third-party works retain their own licenses. In a desktop distribution,
 look under _internal on Windows and Linux, or inside the application bundle
@@ -17,8 +17,8 @@ on macOS, for the files described below.
 - Ultralytics YOLO11s and YOLO11s-pose, exported to ONNX, AGPL-3.0.
 - YuNet (OpenCV Zoo), MIT. MediaPipe Face Mesh, ViTPose and DINOv2-small,
   Apache-2.0. Model sources, hashes, conversion details and license texts
-  are in frameshift/resources/models, including MODELS.md.
-- Noto Sans CJK SC, SIL Open Font License 1.1, see frameshift/resources/OFL.txt.
+  are in framesift/resources/models, including MODELS.md.
+- Noto Sans CJK SC, SIL Open Font License 1.1, see framesift/resources/OFL.txt.
 
 ## Runtime and libraries
 

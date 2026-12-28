@@ -9,8 +9,8 @@ import pytest
 from PIL import Image, ImageCms, ImageDraw, ImageFilter
 from test_afpoint import sony_tiff
 
-from frameshift import afsharp, decoder, scanner
-from frameshift.storage import Store
+from framesift import afsharp, decoder, scanner
+from framesift.storage import Store
 
 
 def scene(size=(2000, 1500)):

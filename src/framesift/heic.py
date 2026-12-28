@@ -6,7 +6,7 @@ times become the time of capture.
 
 ``export_heic_copies`` serves the library: a new folder of copies, apart from the originals.
 ``convert_photos`` serves the converter window (heic_window.py) and the command line, which take
-any photos and may write next to them: python -m frameshift.heic PHOTOS [-o FOLDER]
+any photos and may write next to them: python -m framesift.heic PHOTOS [-o FOLDER]
 """
 
 from __future__ import annotations
@@ -137,7 +137,7 @@ def convert(
     if target.exists() and not replace:
         raise FileExistsError(f"Destination already exists: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".frameshift-{uuid.uuid4().hex}.tmp")
+    temporary = target.with_name(f".framesift-{uuid.uuid4().hex}.tmp")
     try:
         with Image.open(source) as image:
             taken = capture_time(image, source)
@@ -345,7 +345,7 @@ def convert_photos(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="frameshift --heic" if getattr(sys, "frozen", False) else "python -m frameshift.heic",
+        prog="framesift --heic" if getattr(sys, "frozen", False) else "python -m framesift.heic",
         description="Convert photos to HEIC as Apple does, keeping metadata and the time of capture.",
     )
     parser.add_argument("inputs", nargs="+", type=Path, help="Photos or folders")

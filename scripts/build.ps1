@@ -1,10 +1,10 @@
 # Build the Windows desktop app.
 #
 # Default (local use): build into a staging folder, then lay the result out flat as
-# dist/frameshift.exe beside dist/_internal and dist/QUICKSTART.txt. An existing build in dist
+# dist/framesift.exe beside dist/_internal and dist/QUICKSTART.txt. An existing build in dist
 # is moved, never deleted, into 待清理/ and recorded in 待清理/清单.md for the user to review.
 #
-# -Folder (release/CI): keep PyInstaller's dist/frameshift/ directory, which is what the
+# -Folder (release/CI): keep PyInstaller's dist/framesift/ directory, which is what the
 # release workflow smoke-tests and zips.
 param(
     [switch]$Folder
@@ -47,8 +47,8 @@ function Install-FlatBuild {
     $dist = Join-Path $Root 'dist'
     New-Item -ItemType Directory -Path $dist -Force | Out-Null
     $names = @(Get-ChildItem -LiteralPath $Staged -Force | ForEach-Object { $_.Name })
-    # The flat layout's own files, plus a leftover dist/frameshift directory from the folder layout.
-    $previous = @($names + 'frameshift' | Select-Object -Unique | ForEach-Object { Join-Path $dist $_ })
+    # The flat layout's own files, plus a leftover dist/framesift directory from the folder layout.
+    $previous = @($names + 'framesift' | Select-Object -Unique | ForEach-Object { Join-Path $dist $_ })
     Move-ToCleanup -Root $Root -Items $previous -Description '`dist` 中的上一版构建'
     foreach ($name in $names) {
         Move-Item -LiteralPath (Join-Path $Staged $name) -Destination $dist
@@ -68,22 +68,22 @@ try {
         Remove-Item -LiteralPath $distPath -Recurse -Force  # staging output of an earlier run
     }
     # Not the pyinstaller launcher: it stops working once the project folder has been moved.
-    python -m PyInstaller --clean --noconfirm --distpath $distPath frameshift.spec
+    python -m PyInstaller --clean --noconfirm --distpath $distPath framesift.spec
     if ($LASTEXITCODE -ne 0) {
         throw 'PyInstaller build failed.'
     }
 
     # PyInstaller places data files in _internal. Keep a copy beside the executable so
     # the first thing a user opens is visible without hunting inside the runtime folder.
-    $distribution = Join-Path $projectRoot "$distPath/frameshift"
+    $distribution = Join-Path $projectRoot "$distPath/framesift"
     Copy-Item -LiteralPath (Join-Path $projectRoot 'QUICKSTART.txt') -Destination $distribution -Force
 
     if ($Folder) {
-        Write-Host 'Build complete. Distribute the entire dist/frameshift directory.'
+        Write-Host 'Build complete. Distribute the entire dist/framesift directory.'
     }
     else {
         Install-FlatBuild -Root $projectRoot -Staged $distribution
-        Write-Host 'Build complete: dist/frameshift.exe (keep dist/_internal beside it).'
+        Write-Host 'Build complete: dist/framesift.exe (keep dist/_internal beside it).'
     }
 }
 finally {

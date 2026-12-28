@@ -17,14 +17,14 @@ import pytest
 from PySide6.QtWidgets import QApplication
 from test_i18n import CHINESE, texts
 
-from frameshift import __version__, i18n, installer, updating
-from frameshift.app import MainWindow, reopen
-from frameshift.storage import Store
-from frameshift.update_dialog import UpdateDialog
-from frameshift.updating import Updater, newer, parse_release, version_key
+from framesift import __version__, i18n, installer, updating
+from framesift.app import MainWindow, reopen
+from framesift.storage import Store
+from framesift.update_dialog import UpdateDialog
+from framesift.updating import Updater, newer, parse_release, version_key
 
-PROGRAM = "frameshift.exe" if sys.platform == "win32" else "frameshift"
-ASSET = "frameshift-test.zip"
+PROGRAM = "framesift.exe" if sys.platform == "win32" else "framesift"
+ASSET = "framesift-test.zip"
 # Unpacking on macOS checks the signature of a real app, which these tests do not have.
 not_macos = pytest.mark.skipif(sys.platform == "darwin", reason="needs a signed app bundle")
 
@@ -75,7 +75,7 @@ def test_release_file_is_accepted_only_when_it_can_be_verified():
 
     assert url()
     for changes in ({"digest": None}, {"digest": "md5:0"}, {"name": "other.zip"}, {"state": "new"}, {"size": 0},
-                    {"browser_download_url": "https://example.com/frameshift-test.zip"}):
+                    {"browser_download_url": "https://example.com/framesift-test.zip"}):
         assert url(**changes) == "", changes
     with pytest.raises(ValueError):
         parse_release({"tag_name": "nightly"}, ASSET)
@@ -84,8 +84,8 @@ def test_release_file_is_accepted_only_when_it_can_be_verified():
 def test_this_computer_has_a_release_file_name():
     workflow = (Path(__file__).parents[1] / ".github/workflows/build.yml").read_text(encoding="utf-8")
     system = installer.asset_name().split("-")[1]
-    assert f"frameshift-{system}-${{{{ runner.arch }}}}.zip" in workflow
-    assert updating.LATEST == "https://api.github.com/repos/kkraymei/frameshift/releases/latest"
+    assert f"framesift-{system}-${{{{ runner.arch }}}}.zip" in workflow
+    assert updating.LATEST == "https://api.github.com/repos/kkraymei/framesift/releases/latest"
 
 
 # ----- replacing the program -------------------------------------------------------------------
@@ -140,7 +140,7 @@ def test_program_in_use_is_left_alone(tmp_path, monkeypatch):
 
 
 def test_app_bundle_is_replaced_as_a_whole_under_its_own_name(tmp_path):
-    installed, source = tmp_path / "Applications" / "Photos.app", tmp_path / "new" / "FrameShift.app"
+    installed, source = tmp_path / "Applications" / "Photos.app", tmp_path / "new" / "FrameSift.app"
     for bundle, text in ((installed, "old"), (source, "new")):
         (bundle / "Contents").mkdir(parents=True)
         (bundle / "Contents" / "file").write_text(text)
@@ -193,7 +193,7 @@ def test_installer_waits_replaces_reports_and_starts_the_program(tmp_path, monke
 def test_clean_up_keeps_a_download_that_can_be_resumed(tmp_path):
     for name in ("999.0.0.part", f"{__version__}.part", "0.0.1.part", installer.PLAN, installer.READY):
         (tmp_path / name).write_text("x")
-    (tmp_path / installer.UNPACKED / "frameshift").mkdir(parents=True)
+    (tmp_path / installer.UNPACKED / "framesift").mkdir(parents=True)
     installer.clean_up(tmp_path, None)
     assert [p.name for p in tmp_path.iterdir()] == ["999.0.0.part"]
 
@@ -259,9 +259,9 @@ class Server:
 
 @pytest.fixture
 def server(tmp_path, monkeypatch):
-    make_program(tmp_path / "release" / "frameshift", "new")
+    make_program(tmp_path / "release" / "framesift", "new")
     # Large enough to arrive in several parts.
-    (tmp_path / "release" / "frameshift" / "_internal" / "model.onnx").write_bytes(os.urandom(3_000_000))
+    (tmp_path / "release" / "framesift" / "_internal" / "model.onnx").write_bytes(os.urandom(3_000_000))
     with ZipFile(tmp_path / "release.zip", "w") as bundle:
         for path in (tmp_path / "release").rglob("*"):
             bundle.write(path, path.relative_to(tmp_path / "release"))
@@ -347,7 +347,7 @@ def test_cancelled_download_keeps_its_part_and_frees_the_lock(application, updat
     other = Updater(tmp_path / "data", installed=updater.installed)
     other.state, other.release = "available", updater.release
     other.download()
-    assert "另一个 FrameShift" in other.error
+    assert "另一个 FrameSift" in other.error
     updater.cancel()
     server.gate.set()
     assert (updater.state, updater.error) == ("available", "") and updater.resumable
@@ -429,21 +429,21 @@ def test_running_from_source_never_checks_by_itself(application, tmp_path):
 
 def test_window_reports_the_finished_update(application, window, monkeypatch):
     shown = []
-    monkeypatch.setattr("frameshift.app.alert", lambda *args: shown.append(args[2]))
+    monkeypatch.setattr("framesift.app.alert", lambda *args: shown.append(args[2]))
     window.store.set_setting("update_check", False)
     window.updater.directory.mkdir(parents=True, exist_ok=True)
     result = window.updater.directory / installer.RESULT
     installer._write(result, {"version": __version__, "error": ""})
     window.start_updates()
-    assert not shown and f"已更新到 FrameShift {__version__}" in window.statusMessage()
+    assert not shown and f"已更新到 FrameSift {__version__}" in window.statusMessage()
     installer._write(result, {"version": "9", "error": "安装包内容不完整。"})
     window.start_updates()
-    assert shown == [f"安装包内容不完整。\n仍在使用 FrameShift {__version__}。"]
+    assert shown == [f"安装包内容不完整。\n仍在使用 FrameSift {__version__}。"]
 
 
 def test_update_waits_for_a_running_scan(application, window, monkeypatch):
     shown, calls = [], []
-    monkeypatch.setattr("frameshift.app.alert", lambda *args: shown.append(args))
+    monkeypatch.setattr("framesift.app.alert", lambda *args: shown.append(args))
     monkeypatch.setattr(window.updater, "install", lambda: calls.append(True))
     window.busy = True
     window.install_update()

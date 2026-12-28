@@ -7,7 +7,7 @@ from PySide6.QtGui import QColor, QImage, QTransform, QWheelEvent
 from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QWidget
 
-from frameshift.viewer import PhotoView, pil_to_qimage
+from framesift.viewer import PhotoView, pil_to_qimage
 
 
 @pytest.fixture(scope="module")

@@ -20,10 +20,10 @@ from test_heic import BLUE, GREEN, RED, color_of, outputs, snapshot, solid
 from test_i18n import CHINESE, texts
 from test_ui import drain
 
-from frameshift import heic_window, i18n
-from frameshift.app import MainWindow, reopen
-from frameshift.heic_window import file_size
-from frameshift.storage import Store
+from framesift import heic_window, i18n
+from framesift.app import MainWindow, reopen
+from framesift.heic_window import file_size
+from framesift.storage import Store
 
 
 @pytest.fixture(scope="module")
@@ -213,10 +213,10 @@ def test_file_sizes():
 
 def test_command_line_of_the_app(photos, tmp_path):
     environment = dict(os.environ, PYTHONPATH=str(Path(heic_window.__file__).parents[1]), PYTHONIOENCODING="utf-8",
-                       QT_QPA_PLATFORM="offscreen", FRAMESHIFT_LANGUAGE="en")
+                       QT_QPA_PLATFORM="offscreen", FRAMESIFT_LANGUAGE="en")
 
     def start(*arguments):
-        return subprocess.run([sys.executable, "-m", "frameshift", *map(str, arguments)], env=environment,
+        return subprocess.run([sys.executable, "-m", "framesift", *map(str, arguments)], env=environment,
                               capture_output=True, text=True, encoding="utf-8", timeout=90)
 
     result = start("--heic", photos, "-o", tmp_path / "out")

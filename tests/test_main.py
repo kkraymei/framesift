@@ -11,7 +11,7 @@ def run_smoke(tmp_path, *extra, timeout=90):
     photos.mkdir(exist_ok=True)
     env = dict(os.environ, PYTHONPATH=str(SOURCE), QT_QPA_PLATFORM="offscreen", PYTHONIOENCODING="utf-8")
     return subprocess.run(
-        [sys.executable, "-m", "frameshift", str(photos), "--data-dir", str(tmp_path / "data"), "--smoke-test", *extra],
+        [sys.executable, "-m", "framesift", str(photos), "--data-dir", str(tmp_path / "data"), "--smoke-test", *extra],
         env=env, capture_output=True, text=True, encoding="utf-8", timeout=timeout,
     )
 
@@ -53,8 +53,8 @@ import sys, time
 from pathlib import Path
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
-from frameshift.app import MainWindow
-from frameshift.storage import Store
+from framesift.app import MainWindow
+from framesift.storage import Store
 
 application = QApplication([])
 window = MainWindow(Store(Path(sys.argv[1])))

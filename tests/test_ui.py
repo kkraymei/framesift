@@ -12,12 +12,12 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from frameshift import app as app_module
-from frameshift.app import MainWindow
-from frameshift.library import effective_subject
-from frameshift.models import Asset
-from frameshift.storage import Store
-from frameshift.subjects import ACTIONS, SUBJECTS, VERSION
+from framesift import app as app_module
+from framesift.app import MainWindow
+from framesift.library import effective_subject
+from framesift.models import Asset
+from framesift.storage import Store
+from framesift.subjects import ACTIONS, SUBJECTS, VERSION
 
 
 @pytest.fixture(scope="module")
@@ -443,7 +443,7 @@ def test_manual_override_action_clear_and_restore_preserve_annotations(library, 
 def test_inspector_replaces_advice_blocks_without_leaving_overlapping_text(application):
     from PySide6.QtWidgets import QLabel, QWidget
 
-    from frameshift.inspector import Inspector
+    from framesift.inspector import Inspector
 
     def advice_record(identity, flags, area):
         return {
@@ -586,7 +586,7 @@ def test_report_export_is_exclusive_and_outside_sources(library, tmp_path):
 
 @pytest.mark.parametrize("dimensions", [(80, 160), (240, 80), (150, 150)])
 def test_thumbnail_cache_preserves_photo_proportions(application, tmp_path, dimensions):
-    from frameshift.thumbcache import ThumbnailCache
+    from framesift.thumbcache import ThumbnailCache
 
     path = tmp_path / "thumb.png"
     Image.new("RGB", dimensions, "red").save(path)
@@ -604,7 +604,7 @@ def test_thumbnail_cache_preserves_photo_proportions(application, tmp_path, dime
 
 
 def test_offline_review_and_cache(application, tmp_path, monkeypatch):
-    from frameshift import scanner
+    from framesift import scanner
 
     def forbidden(*args):
         pytest.fail("model inference attempted")

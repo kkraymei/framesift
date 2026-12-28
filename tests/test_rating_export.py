@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from frameshift import rating_export
-from frameshift.rating_export import export_rated_copies
+from framesift import rating_export
+from framesift.rating_export import export_rated_copies
 
 XMP = b"http://ns.adobe.com/xap/1.0/\0"
 RATING = "{http://ns.adobe.com/xap/1.0/}Rating"

@@ -22,12 +22,12 @@ from PySide6.QtGui import (
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QDialog
 
-from frameshift.app import MainWindow
-from frameshift.desktop import FolderOpener, keys
-from frameshift.discovery import discover
-from frameshift.rating_export import export_rated_copies
-from frameshift.storage import Store, inside
-from frameshift.viewer import PhotoView
+from framesift.app import MainWindow
+from framesift.desktop import FolderOpener, keys
+from framesift.discovery import discover
+from framesift.rating_export import export_rated_copies
+from framesift.storage import Store, inside
+from framesift.viewer import PhotoView
 
 macos_only = pytest.mark.skipif(sys.platform != "darwin", reason="macOS behaviour")
 
@@ -240,7 +240,7 @@ def test_library_packages_are_skipped_unless_chosen(tmp_path):
 
 
 def test_settings_window_is_modeless_and_follows_the_scan_options(application, window):
-    from frameshift.settings import SettingsDialog
+    from framesift.settings import SettingsDialog
 
     window.show_settings()
     window.show_settings()
@@ -260,8 +260,8 @@ def test_settings_window_is_modeless_and_follows_the_scan_options(application, w
 
 
 def test_glass_setting_never_leaves_a_see_through_window(application, window, monkeypatch):
-    from frameshift import app as app_module
-    from frameshift import theme
+    from framesift import app as app_module
+    from framesift import theme
 
     assert not theme.theme.glass  # the test platform has no system blur
     monkeypatch.setattr(app_module, "glass_supported", lambda: True)
@@ -280,8 +280,8 @@ UNREADABLE_THUMBNAILS = """
 import sys, time
 from pathlib import Path
 from PySide6.QtWidgets import QApplication
-from frameshift.desktop import install_translation
-from frameshift.thumbcache import ThumbnailCache
+from framesift.desktop import install_translation
+from framesift.thumbcache import ThumbnailCache
 
 application = QApplication([])
 install_translation(application, "zh")

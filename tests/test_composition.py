@@ -7,9 +7,9 @@ import pytest
 from PIL import Image
 from test_ui import application, drain, four  # noqa: F401  (shared fixtures)
 
-from frameshift import composition, scanner
-from frameshift.composition import analyse, keys, summary
-from frameshift.library import Filters, Library
+from framesift import composition, scanner
+from framesift.composition import analyse, keys, summary
+from framesift.library import Filters, Library
 
 W, H = 1200, 800
 
@@ -151,7 +151,7 @@ def test_a_long_smooth_s_curve_is_guided_while_straight_shapes_and_circles_are_n
 
 
 def test_new_composition_types_have_definitions_filter_entries_and_guide_colours():
-    from frameshift.viewer import GUIDE_COLOURS
+    from framesift.viewer import GUIDE_COLOURS
 
     for key in ("triangle", "frame", "curve"):
         assert key in composition.TYPES and composition.EXPLAIN[key] and key in GUIDE_COLOURS

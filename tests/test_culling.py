@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from frameshift.culling import DONE, NEW, REVIEW, STARTED, Pass, decide, first_round, next_round, tally
+from framesift.culling import DONE, NEW, REVIEW, STARTED, Pass, decide, first_round, next_round, tally
 
 
 def photos(count, **marks):

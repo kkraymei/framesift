@@ -10,11 +10,11 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
-from frameshift import scanner
-from frameshift.decoder import decode_asset, decode_standard
-from frameshift.discovery import discover
-from frameshift.models import Asset
-from frameshift.storage import Store
+from framesift import scanner
+from framesift.decoder import decode_asset, decode_standard
+from framesift.discovery import discover
+from framesift.models import Asset
+from framesift.storage import Store
 
 
 def make_photo(path: Path, size=(600, 400)):
@@ -161,7 +161,7 @@ def test_embedded_color_profile_conversion(tmp_path):
 
 
 def test_jpeg_pair_does_not_require_raw_decoder(tmp_path, monkeypatch):
-    from frameshift import decoder
+    from framesift import decoder
 
     jpeg, raw = tmp_path / "one.jpg", tmp_path / "one.arw"
     make_photo(jpeg)
@@ -231,7 +231,7 @@ def test_hidden_jpeg_leaves_its_raw_unpaired(tmp_path):
 
 
 def test_pairing_rejects_known_metadata_mismatch(tmp_path, monkeypatch):
-    from frameshift import metadata
+    from framesift import metadata
 
     make_photo(tmp_path / "same.jpg")
     (tmp_path / "same.arw").write_bytes(b"raw")
@@ -300,7 +300,7 @@ def test_star_ratings_survive_cached_and_fresh_scans(tmp_path):
 
 
 def test_clean_preview_requires_evidence_even_after_dismissal():
-    from frameshift.library import clean_preview, flagged
+    from framesift.library import clean_preview, flagged
 
     data = dict(blur=False, overexposed=False, underexposed=False, sharpness=72)
     record = {"analysis": data}
@@ -316,7 +316,7 @@ def test_clean_preview_requires_evidence_even_after_dismissal():
 
 
 def test_stored_json_with_non_finite_numbers_still_loads(tmp_path):
-    from frameshift import storage
+    from framesift import storage
 
     assert storage._loads('{"a": NaN, "b": [Infinity, 1]}')["b"] == [float("inf"), 1]
     root = tmp_path / "photos"

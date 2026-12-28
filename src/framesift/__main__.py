@@ -45,8 +45,8 @@ def main(argv: list[str] | None = None) -> int:
 
         return convert(argv[1:])
     parser = argparse.ArgumentParser(
-        description="FrameShift · offline native photo comparison",
-        epilog="frameshift --heic converts photos to HEIC without a window; see frameshift --heic --help.",
+        description="FrameSift · offline native photo comparison",
+        epilog="framesift --heic converts photos to HEIC without a window; see framesift --heic --help.",
     )
     parser.add_argument("paths", nargs="*", metavar="path",
                         help="Open and scan this photo directory. Photos or several directories open the HEIC converter")
@@ -69,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
         return installer.main(options.install_update)
     i18n.use(i18n.resolve(options.language))
     if options.data_dir:
-        os.environ["FRAMESHIFT_DATA_DIR"] = str(options.data_dir.resolve())
+        os.environ["FRAMESIFT_DATA_DIR"] = str(options.data_dir.resolve())
     if options.folder:
         from .storage import data_directory, inside
 
@@ -99,9 +99,9 @@ def main(argv: list[str] | None = None) -> int:
     from .storage import Store
 
     application = QApplication(sys.argv[:1])
-    application.setApplicationName("FrameShift")
-    application.setOrganizationName("FrameShift")
-    application.setWindowIcon(QIcon(str(Path(__file__).parent / "resources" / "frameshift.png")))
+    application.setApplicationName("FrameSift")
+    application.setOrganizationName("FrameSift")
+    application.setWindowIcon(QIcon(str(Path(__file__).parent / "resources" / "framesift.png")))
     opener = FolderOpener(application)
     theme.install(application)
     try:
@@ -113,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         if options.smoke_test:
             raise
-        QMessageBox.critical(None, tr("FrameShift 无法启动"), say(str(exc)))
+        QMessageBox.critical(None, tr("FrameSift 无法启动"), say(str(exc)))
         return 1
     window.show()
 

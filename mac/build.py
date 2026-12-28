@@ -8,7 +8,7 @@ NAME = "转换为 HEIC"
 ACTION_ID = "6F0B5C0E-3C1B-4C55-9B0E-0A6C6B7B1D01"
 
 info = {
-    "CFBundleIdentifier": "org.frameshift.desktop.heic-quickaction",
+    "CFBundleIdentifier": "org.framesift.desktop.heic-quickaction",
     "CFBundleName": NAME,
     "CFBundleShortVersionString": "1.0",
     "NSServices": [{

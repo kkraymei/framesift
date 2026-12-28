@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>org.frameshift.desktop.heic-quickaction</string>
+	<string>org.framesift.desktop.heic-quickaction</string>
 	<key>CFBundleName</key>
 	<string>转换为 HEIC</string>
 	<key>CFBundleShortVersionString</key>

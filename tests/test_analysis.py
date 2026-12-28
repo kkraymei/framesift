@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw, ImageFilter
 
-from frameshift import analysis
-from frameshift.analysis import analyze
+from framesift import analysis
+from framesift.analysis import analyze
 
 
 def detailed_image(seed=17, size=(512, 384)):

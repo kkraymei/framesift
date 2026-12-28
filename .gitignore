@@ -44,9 +44,9 @@ htmlcov/
 *.db-shm
 *.xmp
 *.zip
-/frameshift-selection*.csv
-/frameshift-selection*.json
-/FrameShift评分副本*/
+/framesift-selection*.csv
+/framesift-selection*.json
+/FrameSift评分副本*/
 
 # Local photo samples and screenshots. Keep the application icons.
 *.3[fF][rR]
@@ -89,7 +89,7 @@ htmlcov/
 *.[tT][iI][fF][fF]
 *.[wW][eE][bB][pP]
 *.[xX]3[fF]
-!/src/frameshift/resources/frameshift.png
+!/src/framesift/resources/framesift.png
 
 # Editors and OS metadata
 .idea/

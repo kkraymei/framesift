@@ -3,7 +3,7 @@ requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "frameshift"
+name = "framesift"
 dynamic = ["version"]
 description = "Offline, read-only native desktop photo comparison and culling"
 readme = "README.md"
@@ -29,11 +29,11 @@ dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
 build = ["pyinstaller>=6.12,<7"]
 
 [project.scripts]
-frameshift = "frameshift.__main__:main"
-frameshift-heic = "frameshift.heic:main"
+framesift = "framesift.__main__:main"
+framesift-heic = "framesift.heic:main"
 
 [tool.setuptools.dynamic]
-version = {attr = "frameshift.__version__"}
+version = {attr = "framesift.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -41,11 +41,11 @@ where = ["src"]
 [tool.setuptools]
 include-package-data = false
 
-# Shared with frameshift.spec so a local photo or log cannot enter either package.
+# Shared with framesift.spec so a local photo or log cannot enter either package.
 [tool.setuptools.package-data]
-frameshift = [
+framesift = [
   "resources/NotoSansCJKsc-Regular.otf", "resources/OFL.txt",
-  "resources/frameshift.icns", "resources/frameshift.ico", "resources/frameshift.png",
+  "resources/framesift.icns", "resources/framesift.ico", "resources/framesift.png",
   "resources/menu_en.qm", "resources/menu_zh.qm",
   "resources/models/MODELS.md", "resources/models/AGPL-3.0.txt",
   "resources/models/APACHE-2.0.txt", "resources/models/VITPOSE-LICENSE.txt",

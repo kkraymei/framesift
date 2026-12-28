@@ -6,12 +6,12 @@ import json
 
 import pytest
 
-from frameshift import afpoint, afsharp
-from frameshift.advice import advise
-from frameshift.intent import describe, group_intent
-from frameshift.library import Filters, Library, clean_preview, flagged
-from frameshift.metadata import ev_label, lens_reach
-from frameshift.storage import Store
+from framesift import afpoint, afsharp
+from framesift.advice import advise
+from framesift.intent import describe, group_intent
+from framesift.library import Filters, Library, clean_preview, flagged
+from framesift.metadata import ev_label, lens_reach
+from framesift.storage import Store
 
 LENS = "FE 70-200mm F2.8 GM OSS II + 2X Teleconverter"
 

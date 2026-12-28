@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from frameshift.subjects import SubjectRecognizer
+from framesift.subjects import SubjectRecognizer
 
 
 def test_bundled_models_detect_vehicle_person_and_animal():
@@ -32,7 +32,7 @@ def test_bundled_models_detect_vehicle_person_and_animal():
 def test_small_faces_get_eye_state_from_the_original():
     import numpy as np
 
-    from frameshift.review import faces
+    from framesift.review import faces
 
     path = Path(__file__).resolve().parents[1] / "artifacts" / "subject-person.jpg"
     if not path.is_file():

@@ -6,10 +6,10 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
-from frameshift import scanner
-from frameshift.decoder import _draft, decode_standard
-from frameshift.discovery import discover
-from frameshift.models import IMAGE_EXTENSIONS, RAW_EXTENSIONS
+from framesift import scanner
+from framesift.decoder import _draft, decode_standard
+from framesift.discovery import discover
+from framesift.models import IMAGE_EXTENSIONS, RAW_EXTENSIONS
 
 
 def test_sixteen_bit_images_are_scaled_instead_of_clipping_to_white(tmp_path):

@@ -14,11 +14,11 @@ from pathlib import Path
 import rawpy
 
 root = Path(__file__).resolve().parents[1]
-_name = "frameshift.exe" if sys.platform == "win32" else "frameshift"
-_default = root / "dist" / "frameshift" / _name
+_name = "framesift.exe" if sys.platform == "win32" else "framesift"
+_default = root / "dist" / "framesift" / _name
 if sys.platform == "darwin":
-    _default = root / "dist" / "FrameShift.app" / "Contents" / "MacOS" / _name
-executable = Path(os.environ.get("FRAMESHIFT_TEST_EXECUTABLE", str(_default)))
+    _default = root / "dist" / "FrameSift.app" / "Contents" / "MacOS" / _name
+executable = Path(os.environ.get("FRAMESIFT_TEST_EXECUTABLE", str(_default)))
 sample = root / "artifacts" / "Sony-a7III.ARW"
 fixture = root / "artifacts" / "便携版 test photos"
 fixture.mkdir(exist_ok=True)

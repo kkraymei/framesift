@@ -5,10 +5,10 @@ from __future__ import annotations
 import pytest
 from test_ui import application, drain, four  # noqa: F401  (shared fixtures)
 
-from frameshift.advice import CATEGORIES, CATEGORY_MARKS, CATEGORY_OF
-from frameshift.judging import GENRES, genre_for, judge
-from frameshift.library import Library, problem_categories
-from frameshift.storage import Store
+from framesift.advice import CATEGORIES, CATEGORY_MARKS, CATEGORY_OF
+from framesift.judging import GENRES, genre_for, judge
+from framesift.library import Library, problem_categories
+from framesift.storage import Store
 
 
 def photo(flags=(), detail=55.0, pixels=200, primary="飞机", luma=120, area=0.2, box=(0.3, 0.3, 0.7, 0.7),

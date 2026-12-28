@@ -16,8 +16,8 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "src"))
 
-from frameshift import evaluation, storage  # noqa: E402
-from frameshift.annotation import AnnotationBook, outside  # noqa: E402
+from framesift import evaluation, storage  # noqa: E402
+from framesift.annotation import AnnotationBook, outside  # noqa: E402
 
 
 def _percent(value) -> str:
@@ -90,13 +90,13 @@ def _summary(report: dict) -> list[str]:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        description="FrameShift: 用人工主体框与合焦标签离线评估主体选择、局部补检和组内锐度提示（不改原片）"
+        description="FrameSift: 用人工主体框与合焦标签离线评估主体选择、局部补检和组内锐度提示（不改原片）"
     )
     parser.add_argument("--annotations", type=Path, required=True,
                         help="annotate_focus.py 保存的人工标注 JSON（只读）")
     parser.add_argument("--output", type=Path, required=True, help="离线评估报告 JSON（原子写入）")
     parser.add_argument("--data-dir", type=Path, default=None,
-                        help="含当前版本扫描记录和已保存相似组的 FrameShift 数据目录；默认当前用户的数据目录")
+                        help="含当前版本扫描记录和已保存相似组的 FrameSift 数据目录；默认当前用户的数据目录")
     parser.add_argument("--mode", choices=("balanced", "precise", "fast"), default="balanced",
                         help="解码模式；应与待评估的照片库一致（默认 balanced）")
     parser.add_argument("--workers", type=int, default=max(1, min(4, (os.cpu_count() or 2) - 1)),
@@ -129,7 +129,7 @@ def main(argv=None) -> int:
     failures: list[dict] = []
     if reviewed:
         try:
-            from frameshift.subjects import SubjectRecognizer
+            from framesift.subjects import SubjectRecognizer
 
             recognizer = SubjectRecognizer()
         except Exception as exc:

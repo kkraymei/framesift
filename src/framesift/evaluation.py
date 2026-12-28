@@ -3,7 +3,7 @@
 This module reads human labels; it never creates them.  Ground truth lives in the
 annotation JSON produced by ``scripts/annotate_focus.py``.  Selection evaluation runs
 both policies on the same decoded preview.  Hint calibration reads the complete,
-persisted groups from the FrameShift library database, so unlabelled burst peers still
+persisted groups from the FrameSift library database, so unlabelled burst peers still
 participate in the peer median exactly as they do in the application.
 """
 
@@ -226,7 +226,7 @@ def evaluate_selection(annotations: Mapping[str, Mapping], recognizer, *, mode: 
         iterator = completed
         pool = None
     else:
-        pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="frameshift-eval")
+        pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="framesift-eval")
         iterator = (future.result() for future in as_completed([pool.submit(work, entry) for entry in entries]))
     outcomes = []
     try:
@@ -258,14 +258,14 @@ def read_library(directory: Path) -> dict:
     directory = Path(directory).resolve()
     database = directory / "library.sqlite3"
     if not database.is_file():
-        raise ValueError(f"FrameShift 数据库不存在：{database}")
+        raise ValueError(f"FrameSift 数据库不存在：{database}")
     try:
         # ``immutable`` prevents SQLite from creating -wal/-shm sidecars just to read.
         # The offline report expects the desktop app to be closed, so the main database
         # file is the complete committed snapshot.
         connection = sqlite3.connect(f"{database.as_uri()}?mode=ro&immutable=1", uri=True)
     except sqlite3.Error as exc:
-        raise ValueError(f"无法只读打开 FrameShift 数据库：{exc}") from exc
+        raise ValueError(f"无法只读打开 FrameSift 数据库：{exc}") from exc
     try:
         rows = connection.execute(
             "SELECT a.id, a.record, s.value FROM assets a "
@@ -275,7 +275,7 @@ def read_library(directory: Path) -> dict:
             "SELECT key, value FROM settings WHERE key LIKE 'groups:%' ORDER BY key"
         ).fetchall()
     except sqlite3.Error as exc:
-        raise ValueError(f"无法读取 FrameShift 数据库：{exc}") from exc
+        raise ValueError(f"无法读取 FrameSift 数据库：{exc}") from exc
     finally:
         connection.close()
     records: dict[str, dict] = {}
@@ -285,9 +285,9 @@ def read_library(directory: Path) -> dict:
             if override is not None:
                 record["subject_override"] = json.loads(override)
         except (TypeError, ValueError) as exc:
-            raise ValueError(f"FrameShift 数据库记录无法解析：{identity}: {exc}") from exc
+            raise ValueError(f"FrameSift 数据库记录无法解析：{identity}: {exc}") from exc
         if not isinstance(record, dict):
-            raise ValueError(f"FrameShift 数据库记录格式无效：{identity}")
+            raise ValueError(f"FrameSift 数据库记录格式无效：{identity}")
         record.setdefault("id", identity)
         records[str(record["id"])] = record
     groups, roots = [], []
@@ -295,7 +295,7 @@ def read_library(directory: Path) -> dict:
         try:
             parsed = json.loads(raw)
         except (TypeError, ValueError) as exc:
-            raise ValueError(f"FrameShift 相似组设置无法解析：{key}: {exc}") from exc
+            raise ValueError(f"FrameSift 相似组设置无法解析：{key}: {exc}") from exc
         if not isinstance(parsed, list):
             continue
         roots.append(str(key).split("groups:", 1)[-1])
@@ -363,7 +363,7 @@ def calibrate_af_hints(annotations: Mapping[str, Mapping], links: Mapping[str, s
                        thresholds: Sequence[float] = DEFAULT_STOPS) -> dict:
     """Cross-tabulate tentative AF hints against human focus labels at several thresholds.
 
-    ``records`` and ``groups`` are the complete saved FrameShift library, keyed by its asset
+    ``records`` and ``groups`` are the complete saved FrameSift library, keyed by its asset
     IDs.  ``links`` maps annotation IDs to those asset IDs.  An annotated photo enters
     the confusion matrix only when it has a current measurable AF patch, passes all
     production eligibility rules and has at least two mutually comparable peers in its

@@ -23,14 +23,14 @@ if sys.platform == "win32":
     os.environ["PATH"] = os.pathsep.join(
         str(path) for path in (python_root, python_root / "Scripts", windows_root / "System32", windows_root)
     )
-resources = project_root / "src" / "frameshift" / "resources"
-windows_icon = resources / "frameshift.ico"
-macos_icon = resources / "frameshift.icns"
-lite = os.environ.get("FRAMESHIFT_LITE") == "1"
+resources = project_root / "src" / "framesift" / "resources"
+windows_icon = resources / "framesift.ico"
+macos_icon = resources / "framesift.icns"
+lite = os.environ.get("FRAMESIFT_LITE") == "1"
 with (project_root / "pyproject.toml").open("rb") as stream:
-    package_data = tomllib.load(stream)["tool"]["setuptools"]["package-data"]["frameshift"]
+    package_data = tomllib.load(stream)["tool"]["setuptools"]["package-data"]["framesift"]
 datas = [
-    (str(resources.parent / name), (Path("frameshift") / name).parent.as_posix())
+    (str(resources.parent / name), (Path("framesift") / name).parent.as_posix())
     for name in package_data
     if not (lite and name.startswith("resources/models/"))
 ]
@@ -45,7 +45,7 @@ for directory in (Path(sys.base_prefix), Path(sysconfig.get_path("stdlib"))):
 else:
     raise FileNotFoundError("CPython LICENSE.txt is missing from this Python installation")
 binaries = []
-hiddenimports = ["frameshift.__main__"]
+hiddenimports = ["framesift.__main__"]
 
 # Optional decoders can be imported lazily by the application. Include their
 # native libraries and package data whenever installed in the build environment.
@@ -104,13 +104,13 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="frameshift",
+    name="framesift",
     icon=str(windows_icon) if sys.platform == "win32" and windows_icon.is_file() else None,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=os.environ.get("FRAMESHIFT_BUILD_CONSOLE") == "1",
+    console=os.environ.get("FRAMESIFT_BUILD_CONSOLE") == "1",
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
@@ -122,7 +122,7 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="frameshift",
+    name="framesift",
 )
 
 
@@ -167,19 +167,19 @@ def minimum_macos(entries):
 
 
 if sys.platform == "darwin":
-    version = re.search(r'__version__\s*=\s*"([^"]+)"', (project_root / "src/frameshift/__init__.py").read_text("utf-8"))[1]
+    version = re.search(r'__version__\s*=\s*"([^"]+)"', (project_root / "src/framesift/__init__.py").read_text("utf-8"))[1]
     folder_access = (
-        "FrameShift reads the photo folder you choose. Originals are never changed. "
-        "FrameShift 需要读取你选择的照片文件夹，原图始终只读。"
+        "FrameSift reads the photo folder you choose. Originals are never changed. "
+        "FrameSift 需要读取你选择的照片文件夹，原图始终只读。"
     )
     app = BUNDLE(
         coll,
-        name="FrameShift.app",
+        name="FrameSift.app",
         icon=str(macos_icon) if macos_icon.is_file() else None,
-        bundle_identifier="org.frameshift.desktop",
+        bundle_identifier="org.framesift.desktop",
         version=version,
         info_plist={
-            "CFBundleDisplayName": "FrameShift",
+            "CFBundleDisplayName": "FrameSift",
             "CFBundleVersion": version,
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": minimum_macos(a.binaries),

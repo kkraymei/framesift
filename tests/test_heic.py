@@ -20,12 +20,12 @@ from PySide6.QtWidgets import QApplication, QDialog, QFileDialog
 from test_i18n import CHINESE, texts
 from test_ui import drain, make_scene
 
-from frameshift import app as app_module
-from frameshift import heic, heic_quant, i18n
-from frameshift.app import MainWindow
-from frameshift.heic import SIZES, convert, export_heic_copies, new_folder, plan_outputs, tile_size
-from frameshift.heic_dialog import HeicDialog
-from frameshift.storage import Store
+from framesift import app as app_module
+from framesift import heic, heic_quant, i18n
+from framesift.app import MainWindow
+from framesift.heic import SIZES, convert, export_heic_copies, new_folder, plan_outputs, tile_size
+from framesift.heic_dialog import HeicDialog
+from framesift.storage import Store
 
 ORIENTATION, MODEL, EXIF_IFD, TAKEN = 0x0112, 0x0110, 0x8769, 0x9003
 RED, GREEN, BLUE = (200, 30, 30), (30, 200, 30), (30, 30, 200)
@@ -362,11 +362,11 @@ def test_export_from_the_window(application, window, tmp_path, monkeypatch):
     window.export_heic()
     assert window.busy and window.cancel_button.isEnabled()
     drain(application, window)
-    assert len(list((tmp_path / "FrameShift HEIC").iterdir())) == 1  # only the selected photo
+    assert len(list((tmp_path / "FrameSift HEIC").iterdir())) == 1  # only the selected photo
     window.gallery.select([])
     window.export_heic()
     drain(application, window)
-    assert len(list((tmp_path / "FrameShift HEIC (2)").iterdir())) == 2
+    assert len(list((tmp_path / "FrameSift HEIC (2)").iterdir())) == 2
     assert [title for title, _ in shown] == ["HEIC 副本已导出"] * 2
     assert re.search(r"已转换 2 张，[\d.]+ MB → [\d.]+ MB", shown[1][1])
     assert snapshot(window.root) == before and not window.busy

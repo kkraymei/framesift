@@ -1,10 +1,10 @@
-# FrameShift
+# FrameSift
 
-[下载发行包](https://github.com/kkraymei/frameshift/releases/latest) · [快速上手](QUICKSTART.txt) · [AGPL-3.0](LICENSE)
+[下载发行包](https://github.com/kkraymei/framesift/releases/latest) · [快速上手](QUICKSTART.txt) · [AGPL-3.0](LICENSE)
 
-当前版本 **1.0.0**。Windows 发行包解压后运行 `frameshift.exe`，保留旁边的 `_internal` 文件夹。源码用户请参阅[运行](#运行)。
+当前版本 **1.0.0**。Windows 发行包解压后运行 `framesift.exe`，保留旁边的 `_internal` 文件夹。源码用户请参阅[运行](#运行)。
 
-FrameShift 是离线、跨平台的原生桌面选片工具：在本机找出相似和连拍照片，按主体分组，便于并排比较、评分和挑选。原图始终只读。使用 Python、PySide6-Essentials、Pillow、NumPy、OpenCV 和可选的 ONNX Runtime，不依赖浏览器或网络服务。
+FrameSift 是离线、跨平台的原生桌面选片工具：在本机找出相似和连拍照片，按主体分组，便于并排比较、评分和挑选。原图始终只读。使用 Python、PySide6-Essentials、Pillow、NumPy、OpenCV 和可选的 ONNX Runtime，不依赖浏览器或网络服务。
 
 ## 1.0.0 功能与扫描说明
 
@@ -28,7 +28,7 @@ FrameShift 是离线、跨平台的原生桌面选片工具：在本机找出相
 - **飞机**可按拍摄时间或轮廓相似度浏览，查看画面占比和二维主轴方向。主轴可能受机翼、背景和构图影响。两端裁片用于自行核对驾驶舱，不自动判定航向。
 - **局部复核**在对比页展开曝光覆盖菜单，选择细节热力图或人脸与关键区域框。点“关键区域”查看眼部或主体。动物关键点模型仅用于非鸟类，鸟眼仅提供暗圆斑候选，不参与眼部评分。没有可靠定位时，请按 Shift 拖动框选，再点“框选跟踪”搜索对比组，或点“框选找图”检索全库缩略图。
 - **主体对齐 / 闪烁**与裁片窗口可设参照、查看中心原始像素、热力图、交替闪烁与差异图。特征不足时只对齐尺寸。局部窗口会完整解码 RAW，相机内 JPEG 与显影可能不同。所有检测结果均需人工复核。
-- 六个本地模型的来源、校验值与许可说明见[模型文档](src/frameshift/resources/models/MODELS.md)。
+- 六个本地模型的来源、校验值与许可说明见[模型文档](src/framesift/resources/models/MODELS.md)。
 
 ## 照片库与分析功能
 
@@ -80,7 +80,7 @@ FrameShift 是离线、跨平台的原生桌面选片工具：在本机找出相
 
 ## 运行
 
-Windows 发行包无需安装 Python。本地构建的可执行文件位于 `dist/frameshift.exe`。
+Windows 发行包无需安装 Python。本地构建的可执行文件位于 `dist/framesift.exe`。
 
 修改源码后直接运行：Windows PowerShell 执行 `./scripts/run.ps1`（优先使用项目内 `.runtime` 或 `.venv`）；macOS／Linux 先安装依赖再执行 `bash scripts/run.sh`。
 
@@ -96,10 +96,10 @@ python main.py
 命令行：
 
 ```text
-frameshift [照片目录] [--data-dir 数据目录] [--mode fast|balanced|precise] [--appearance system|light|dark]
+framesift [照片目录] [--data-dir 数据目录] [--mode fast|balanced|precise] [--appearance system|light|dark]
 ```
 
-数据目录必须在照片目录之外，两者不能相互包含；也可用环境变量 `FRAMESHIFT_DATA_DIR` 指定。`--smoke-test` 用于无界面启动检查，`--screenshot` 与之合用时保存截图（路径须在照片和数据目录之外且尚不存在）。
+数据目录必须在照片目录之外，两者不能相互包含；也可用环境变量 `FRAMESIFT_DATA_DIR` 指定。`--smoke-test` 用于无界面启动检查，`--screenshot` 与之合用时保存截图（路径须在照片和数据目录之外且尚不存在）。
 
 ## 使用
 
@@ -110,9 +110,9 @@ frameshift [照片目录] [--data-dir 数据目录] [--mode fast|balanced|precis
 全量版首次运行默认开启本地主体推理，已有用户设置优先。标准版可在扫描选项中勾选“扫描时运行本地主体识别”，或手动执行一次。Lite 版可查看缓存分类并人工修正。Windows 构建 Lite 时，在已安装构建依赖的 PowerShell 环境中执行以下命令。
 
 ```powershell
-$env:FRAMESHIFT_LITE = "1"
-python -m PyInstaller --distpath dist/Lite --workpath build/lite frameshift.spec
-Remove-Item Env:FRAMESHIFT_LITE
+$env:FRAMESIFT_LITE = "1"
+python -m PyInstaller --distpath dist/Lite --workpath build/lite framesift.spec
+Remove-Item Env:FRAMESIFT_LITE
 ```
 
 1. 选择或拖入照片文件夹，自动扫描（默认包含子文件夹）。工具栏的“扫描选项”可选择模式、子文件夹、质量提示灵敏度，或对已有照片库“识别主体”。隐藏的文件和文件夹（名称以“.”开头，或带系统隐藏属性）不会被读取；直接选择的文件夹本身即使隐藏也会扫描。
@@ -141,7 +141,7 @@ Remove-Item Env:FRAMESHIFT_LITE
 - 缩小的照片在文件名后加上“大”“中”“小”。每张显示转换前后的大小或失败原因，完成后失败的照片留在列表里方便重试。
 - 回车转换，Esc 取消，Delete 从列表移除（可撤销），双击打开。转换途中关闭会先确认，正在写的照片写完才退出。
 
-**命令行**　`frameshift.exe --heic 照片或文件夹…`，源码用户用 `python -m frameshift.heic`，也可以把照片拖到 `scripts/转换为HEIC.bat` 上。
+**命令行**　`framesift.exe --heic 照片或文件夹…`，源码用户用 `python -m framesift.heic`，也可以把照片拖到 `scripts/转换为HEIC.bat` 上。
 
 | 选项 | 说明 |
 | --- | --- |
@@ -153,9 +153,9 @@ Remove-Item Env:FRAMESHIFT_LITE
 | `--overwrite` | 替换已有的同名 HEIC |
 | `--delete-source` | 转换成功后**永久删除**原图；不能与缩小同时使用 |
 
-在 PowerShell 中，`frameshift.exe --heic` 会立即返回提示符，需要等待结果时用 `Start-Process -Wait -NoNewWindow`。
+在 PowerShell 中，`framesift.exe --heic` 会立即返回提示符，需要等待结果时用 `Start-Process -Wait -NoNewWindow`。
 
-**Mac 访达右键转换**　不需要安装 FrameShift 或 Python：双击 `mac/转换为 HEIC.workflow`（发行页的 `heic-finder-action.zip`）安装，然后右键图片或文件夹 → 快速操作 → 转换为 HEIC。首次使用要在“快速操作 → 自定义…”中启用。结果在原图旁边，已有同名 HEIC 时跳过；终端可用 `TO_HEIC_QUALITY=90 zsh mac/to-heic.sh 文件夹` 指定质量。修改 `mac/to-heic.sh` 后运行 `python3 mac/build.py` 重新生成。
+**Mac 访达右键转换**　不需要安装 FrameSift 或 Python：双击 `mac/转换为 HEIC.workflow`（发行页的 `heic-finder-action.zip`）安装，然后右键图片或文件夹 → 快速操作 → 转换为 HEIC。首次使用要在“快速操作 → 自定义…”中启用。结果在原图旁边，已有同名 HEIC 时跳过；终端可用 `TO_HEIC_QUALITY=90 zsh mac/to-heic.sh 文件夹` 指定质量。修改 `mac/to-heic.sh` 后运行 `python3 mac/build.py` 重新生成。
 
 ## 数据保护
 
@@ -168,15 +168,15 @@ Remove-Item Env:FRAMESHIFT_LITE
 
 清晰度、曝光与焦点峰值均为启发式估计，不是质量结论：噪点、锐化、纹理、主体大小、景深和运动模糊都会影响结果，不能据此保证主体合焦；焦点峰值不是相机 AF 点。初筛基于最长边 1280 像素的预览；“原始像素”复核使用最多 4×4 个 384×384 采样块，未采样区域不评估。相似度差异值为 0–64（越小越接近），不是百分比；它仍按结构哈希与颜色计算，只用于组内排序和替代片排序，不决定分组。
 
-主体识别使用本地 YOLO11s／YOLO11s-pose（AGPL-3.0，来源与校验值见 `src/frameshift/resources/models/`）。姿态只区分站立、坐姿或蹲姿、抬手、横卧或倾斜、动作待确认，不识别人物身份；遮挡、半身像、多人和远处小主体可能误判，可在检查器中人工修正。RAW 解码能力取决于 rawpy/LibRaw，HEIF 取决于 pillow-heif；预览色彩与相机或专业软件可能不同，无法解码不代表原片损坏。
+主体识别使用本地 YOLO11s／YOLO11s-pose（AGPL-3.0，来源与校验值见 `src/framesift/resources/models/`）。姿态只区分站立、坐姿或蹲姿、抬手、横卧或倾斜、动作待确认，不识别人物身份；遮挡、半身像、多人和远处小主体可能误判，可在检查器中人工修正。RAW 解码能力取决于 rawpy/LibRaw，HEIF 取决于 pillow-heif；预览色彩与相机或专业软件可能不同，无法解码不代表原片损坏。
 
 ## 打包
 
 在目标系统上构建（PyInstaller 不能跨系统编译）：
 
 ```powershell
-.\scripts\build.ps1          # Windows → dist/frameshift.exe，追加 -Folder 可输出到 dist/frameshift/
-bash scripts/build.sh        # macOS → dist/FrameShift.app，Linux → dist/frameshift/
+.\scripts\build.ps1          # Windows → dist/framesift.exe，追加 -Folder 可输出到 dist/framesift/
+bash scripts/build.sh        # macOS → dist/FrameSift.app，Linux → dist/framesift/
 ```
 
 需要分发整个目录（或整个 `.app`）。字体 `NotoSansCJKsc-Regular.otf` 及其 `OFL.txt`、模型及许可证、依赖的许可证元数据都会被打包。目前仅 Windows 实测；macOS 与 Linux 有构建脚本和 CI 配置，仍待实机验证，未做代码签名或公证。
@@ -185,6 +185,6 @@ GitHub Actions 在三平台运行测试（`QT_QPA_PLATFORM=offscreen`）后构�
 
 ## 开源许可
 
-FrameShift 以 [GNU Affero General Public License 第 3 版](LICENSE)（AGPL-3.0-only）发布，不提供任何担保。
-[1.0.0 对应源码](https://github.com/kkraymei/frameshift/tree/v1.0.0)包含构建脚本和模型文件。
-第三方库、字体及模型保留各自的许可，详见[第三方声明](THIRD_PARTY_NOTICES.md)和[模型说明](src/frameshift/resources/models/MODELS.md)。
+FrameSift 以 [GNU Affero General Public License 第 3 版](LICENSE)（AGPL-3.0-only）发布，不提供任何担保。
+[1.0.0 对应源码](https://github.com/kkraymei/framesift/tree/v1.0.0)包含构建脚本和模型文件。
+第三方库、字体及模型保留各自的许可，详见[第三方声明](THIRD_PARTY_NOTICES.md)和[模型说明](src/framesift/resources/models/MODELS.md)。

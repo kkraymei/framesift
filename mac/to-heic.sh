@@ -41,7 +41,7 @@ cat > "$work/convert.js" <<'JS'
 ObjC.import('Foundation');
 ObjC.import('ImageIO');
 
-// 与 src/frameshift/heic.py 相同的优先级：拍摄时间 > 数字化时间 > 修改时间；无效日期视为没有
+// 与 src/framesift/heic.py 相同的优先级：拍摄时间 > 数字化时间 > 修改时间；无效日期视为没有
 function captureDate(props, modified) {
   const exif = props['{Exif}'] || {}, tiff = props['{TIFF}'] || {};
   for (const raw of [exif.DateTimeOriginal, exif.DateTimeDigitized, tiff.DateTime, modified]) {

@@ -11,12 +11,12 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from test_ui import drain
 
-from frameshift import app as app_module
-from frameshift.app import MainWindow
-from frameshift.export_dialog import ExportDialog
-from frameshift.models import Asset
-from frameshift.rating_export import export_rated_copies
-from frameshift.storage import Store
+from framesift import app as app_module
+from framesift.app import MainWindow
+from framesift.export_dialog import ExportDialog
+from framesift.models import Asset
+from framesift.rating_export import export_rated_copies
+from framesift.storage import Store
 
 
 @pytest.fixture(scope="module")
