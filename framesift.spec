@@ -98,6 +98,18 @@ a = Analysis(
     ],
     noarchive=False,
 )
+if sys.platform == "win32":
+    # Hooks collect these for any Qt or OpenCV program, but nothing here loads them: video files,
+    # software OpenGL, Qt Quick, PDF images and the on-screen keyboard. They link only to each other.
+    unused = re.compile(
+        r"opencv_videoio_ffmpeg.*|opengl32sw|Qt6(Quick|Qml.*|OpenGL|Pdf|VirtualKeyboard)"
+        r"|qpdf|qtvirtualkeyboardplugin|qdirect2d|qminimal",
+        re.IGNORECASE,
+    )
+    a.binaries = [entry for entry in a.binaries if not unused.fullmatch(Path(entry[0]).stem)]
+    # The interface is Chinese or English. desktop.py loads this one; English needs none.
+    a.datas = [entry for entry in a.datas if Path(entry[0]).parent.name != "translations"
+               or Path(entry[0]).name == "qtbase_zh_CN.qm"]
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
