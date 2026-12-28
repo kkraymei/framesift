@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 from functools import lru_cache
 from pathlib import Path
@@ -21,6 +22,7 @@ def session(name):
     options = ort.SessionOptions()
     options.intra_op_num_threads = 2
     options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    options.enable_cpu_mem_arena = False  # see embedding.py
     return ort.InferenceSession(str(MODELS / name), options, providers=["CPUExecutionProvider"])
 
 
@@ -261,13 +263,15 @@ def directional(gray) -> tuple[float, int] | None:
     gxx, gyy, gxy = cv2.Sobel(g, cv2.CV_32F, 2, 0), cv2.Sobel(g, cv2.CV_32F, 0, 2), cv2.Sobel(g, cv2.CV_32F, 1, 1)
     values = []
     for angle in range(0, 180, 15):
-        c, s = np.cos(np.radians(angle)), np.sin(np.radians(angle))
+        c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))  # NumPy's would make it all float64
         first = np.abs(c * gx + s * gy)
-        mask = first > max(8.0, float(np.percentile(first, 85)))
-        if mask.sum() < 40:
+        chosen = np.flatnonzero(first > max(8.0, float(np.percentile(first, 85))))
+        if len(chosen) < 40:
             return None
-        second = np.abs(c * c * gxx + 2 * c * s * gxy + s * s * gyy)
-        values.append(float(second[mask].mean() / first[mask].mean()))
+        # The second derivative is needed on the strongest edges only, a seventh of the pixels.
+        xx, xy, yy = gxx.ravel()[chosen], gxy.ravel()[chosen], gyy.ravel()[chosen]
+        second = np.abs(c * c * xx + 2 * c * s * xy + s * s * yy)
+        values.append(float(second.mean() / first.ravel()[chosen].mean()))
     weakest = int(np.argmin(values))
     return min(values) / max(values), weakest * 15
 

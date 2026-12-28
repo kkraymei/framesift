@@ -164,11 +164,10 @@ def analyze(image: Image.Image, sensitivity: float = 1.0, *, native_detail: bool
         raise ValueError("image dimensions must be positive")
     native_evidence = _native_edge_evidence(original) if native_detail else None
     work = _working_copy(original)
-    rgb = np.asarray(work)
     # Explicit integer Rec.601 luma, also used by Pillow's L conversion.
     gray = work.convert("L")
     luma = np.asarray(gray)
-    counts = np.bincount(luma.ravel(), minlength=256)
+    counts = np.array(gray.histogram(), dtype=np.int64)
     pixels = luma.size
     highlight_ratio = float(counts[250:].sum() / pixels)
     shadow_ratio = float(counts[:6].sum() / pixels)
@@ -199,9 +198,8 @@ def analyze(image: Image.Image, sensitivity: float = 1.0, *, native_detail: bool
         "不同像素尺度的清晰度分数不宜直接比较。以上仅为启发式证据，不能确认实际对焦，"
         "也不推断场景或拍摄意图。"
     )
-    # 16 equal bins over 0..255 are exactly the top four bits of each 8-bit sample.
-    binned = (rgb.reshape(-1, 3) >> 4).astype(np.intp) + np.array([0, 16, 32], dtype=np.intp)
-    histogram = np.bincount(binned.ravel(), minlength=48).astype(np.float64)
+    # 16 equal bins per channel: each is the sum of 16 neighbouring 8-bit levels.
+    histogram = np.array(work.histogram(), dtype=np.float64).reshape(48, 16).sum(axis=1)
     histogram /= histogram.sum()
     phash, dhash = _hashes(gray)
     return {

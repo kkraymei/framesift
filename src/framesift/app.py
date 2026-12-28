@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import gc
 import json
 import subprocess
 import sys
@@ -52,7 +53,8 @@ from .judging import judge
 from .library import FLAG_NAMES, SORTS, Filters, Library, Section, effective_subject, flagged, view_title
 from .models import MARKS, from_record
 from .review import technical
-from .scanner import rescan_share, scan
+from .scanner import rescan_share
+from .scanprocess import run as scan
 from .settings import HelpDialog, SettingsDialog
 from .sidebar import Sidebar
 from .similarity import group_similar
@@ -82,6 +84,7 @@ MODES = [
     ("fast", "快速", "仅使用 JPEG 或 RAW 内嵌预览，不完整解码 RAW"),
     ("precise", "精细", "完整解码 RAW（最慢）"),
 ]
+STREAM_INTERVAL = 180  # ms between updates of the gallery while photos arrive
 RESCAN_NOTICE = 50  # photos to analyse anew before a scan says so first
 SENSITIVITIES = [(0.7, "保守 · 减少提示"), (1.0, "标准"), (1.5, "敏感 · 更多提示")]
 
@@ -149,7 +152,7 @@ class MainWindow(QMainWindow):
         self._pending_note: dict | None = None
         self._overview: dict[str, int] = {}  # library.progress() and mark counts, kept up to date
         self._note_timer = QTimer(self, singleShot=True, interval=400, timeout=self._flush_note)
-        self._stream_timer = QTimer(self, singleShot=True, interval=180, timeout=self.refresh_gallery)
+        self._stream_timer = QTimer(self, singleShot=True, interval=STREAM_INTERVAL, timeout=self._show_arrived)
         self._regroup_timer = QTimer(self, singleShot=True, interval=350, timeout=self._threshold_settled)
         self.glass = Glass(self)
         if glass_supported():
@@ -758,6 +761,7 @@ class MainWindow(QMainWindow):
         records = [r for r in self.store.records(self.root) if Path(r["primary"]).is_file()]
         self.library.set_groups(self.store.get_setting(f"groups:{self.root}", []))
         self.library.set_records(records)
+        gc.freeze()  # see records_ready
         self.refresh()
         if records:
             self.notify(tr("已恢复上次结果与标记；点击“扫描”可检查新增和变化的照片。"))
@@ -850,7 +854,7 @@ class MainWindow(QMainWindow):
         job.signals.failed.connect(self.job_error, Qt.ConnectionType.QueuedConnection)
         if progress:
             job.signals.progress.connect(self.on_progress, Qt.ConnectionType.QueuedConnection)
-            job.signals.item.connect(self.record_ready, Qt.ConnectionType.QueuedConnection)
+            job.signals.items.connect(self.records_ready, Qt.ConnectionType.QueuedConnection)
         job.signals.finished.connect(lambda j=job: self.job_finished(j), Qt.ConnectionType.QueuedConnection)
         self.pool.start(job)
 
@@ -891,11 +895,14 @@ class MainWindow(QMainWindow):
         self.cancel_button.setEnabled(False)
         self.notify(tr("正在停止；当前照片处理完后停止，已完成的结果会保留。"))
 
-    def _confirm_rescan(self, known: list[dict], mode: str, sensitivity: float, recognize: bool) -> tuple[bool, bool]:
+    def _confirm_rescan(
+        self, total: int, known: list[dict], mode: str, sensitivity: float, recognize: bool
+    ) -> tuple[bool, bool]:
         """Ask first if most known photos have to be analysed again, as after an update.
+        ``known`` may be a sample of the ``total`` photos.
         Returns whether to scan, and whether every photo is analysed (to time the scan)."""
         fresh, partial = rescan_share(self.store, self.root, known, mode, sensitivity, recognize)
-        count = round((fresh + partial) * len(known))
+        count = round((fresh + partial) * total)
         everything = not known or fresh > 0.95
         if count < RESCAN_NOTICE or fresh + partial < 0.5:
             return True, everything
@@ -915,8 +922,10 @@ class MainWindow(QMainWindow):
         recognize = self.auto_subject.isChecked()
         root, mode, recursive = self.root, self.mode_value, self.recursive.isChecked()
         sensitivity = self.sensitivity_value
-        known = self.records or self.store.records(root)
-        agreed, everything = self._confirm_rescan(known, mode, sensitivity, recognize) if ask else (True, False)
+        agreed, everything = True, False
+        if ask:
+            total, known = (len(self.records), self.records) if self.records else self.store.sample(root, 60)
+            agreed, everything = self._confirm_rescan(total, known, mode, sensitivity, recognize)
         if not agreed:
             self.notify(tr("未重新扫描，仍显示上次的结果。"))
             return False
@@ -937,8 +946,8 @@ class MainWindow(QMainWindow):
         self.set_busy(True, tr("正在查找照片…"))
         self._submit(
             lambda signals: scan(
-                root, self.store.directory, mode, recursive, self.cancel, signals.progress.emit, signals.item.emit,
-                sensitivity, recognize=recognize,
+                root, self.store.directory, mode, recursive, self.cancel, signals.progress.emit, signals.items.emit,
+                sensitivity, recognize,
             ),
             self.scan_done,
             True,
@@ -952,10 +961,19 @@ class MainWindow(QMainWindow):
         if text:
             self.notify(f"{current} / {total if total else '…'}　{say(text)}")
 
-    def record_ready(self, record):
-        self.library.add_record(record)
+    def records_ready(self, records):
+        for record in records:
+            self.library.add_record(record)
+        gc.freeze()  # records hold no reference cycles; searching thousands of them stops the window
         if not self._stream_timer.isActive():
             self._stream_timer.start()
+
+    def _show_arrived(self):
+        """Show the photos a scan has finished. In a large library, or with a filter that needs
+        every photo, an update takes longer: then they are fewer, so the window stays responsive."""
+        started = time.perf_counter()
+        self.refresh_gallery()
+        self._stream_timer.setInterval(max(STREAM_INTERVAL, int((time.perf_counter() - started) * 10_000)))
 
     def scan_done(self, result):
         records, errors, cancelled = result
@@ -964,7 +982,9 @@ class MainWindow(QMainWindow):
             self.store.set_setting(f"scan_pace:{mode}", (time.monotonic() - started) / len(records))
         self.errors.extend(errors)
         self._update_errors()
-        self.library.set_records(records)
+        shown = self.library.records
+        if len(shown) != len(records) or any(a is not b for a, b in zip(shown, records)):
+            self.library.set_records(records)
         self.set_busy(False)
         self.refresh()
         if not cancelled and not self.closing:
@@ -1084,10 +1104,23 @@ class MainWindow(QMainWindow):
         self.store.set_setting("threshold", threshold)
         items = [r for r in self.records if not r.get("error")]
 
+        def cancelled():
+            time.sleep(0)  # hand over the interpreter lock, so the window need not wait for it
+            return self.cancel.is_set()
+
+        reported = 0.0
+
+        def progress(signals, current, total):
+            nonlocal reported
+            now = time.monotonic()
+            if now - reported > 0.05 or current == total:
+                reported = now
+                signals.progress.emit(current, total, "")
+
         def work(signals):
             return group_similar(
-                items, threshold=threshold, cancelled=self.cancel.is_set,
-                progress=lambda current, total: signals.progress.emit(current, total, ""),
+                items, threshold=threshold, cancelled=cancelled,
+                progress=lambda current, total: progress(signals, current, total),
                 feature=self.library.feature, vector=self.library.vector,
             )
 
@@ -1218,7 +1251,7 @@ class MainWindow(QMainWindow):
         if self._stream_timer.isActive():
             self._stream_timer.stop()
         if self.busy:
-            self._sync_counts()
+            self._sync_counts(appended=True)
         sections = self.library.sections(self.view, self.filters)
         grouped_view = self.view == "similar" or self.view == "subjects" or self.view.startswith("subject:")
         self.gallery.set_sections(sections, show_headers=grouped_view)
@@ -1622,9 +1655,9 @@ class MainWindow(QMainWindow):
         else:
             self.refresh_gallery()
 
-    def _sync_counts(self):
-        counts = self.library.counts()
-        self.sidebar.set_counts(counts, self.library.person_actions())
+    def _sync_counts(self, appended: bool = False):
+        counts = self.library.counts(appended)
+        self.sidebar.set_counts(counts, self.library.person_actions(counts))
         self._overview = {**self.library.progress(), **{k: counts[k] for k in ("keep", "review", "ignore", "flagged")}}
         self.inspector.show_overview(self._overview, self.busy)
 

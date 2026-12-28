@@ -28,6 +28,7 @@ from .storage import Store
 from .subjects import VERSION, SubjectRecognizer
 
 ANALYSIS_LIMIT = 1280
+SAVE_TOGETHER = 64  # unchanged photos saved in one transaction
 THUMBNAIL_SIZE = 480
 
 _recognizer_lock = threading.Lock()
@@ -280,7 +281,7 @@ def scan(
         total = len(assets)
         pending: deque[tuple[Asset, str, str, Future]] = deque()
         queue = iter(assets)
-        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="framesift-scan") as pool, store.batch():
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="framesift-scan") as pool:
 
             def enqueue() -> bool:
                 asset = next(queue, None)
@@ -326,12 +327,34 @@ def scan(
                 return True
 
             cached_by_future: dict[Future, dict] = {}
+            unchanged: list[dict] = []
+
+            def report(record: dict) -> None:
+                records.append(record)
+                progress(len(records), total, Path(record["primary"]).name)
+                ready(record)
+
+            def save_unchanged() -> None:
+                # An open transaction keeps the window from saving marks, so each one stays short.
+                with store.batch():
+                    for record in unchanged:
+                        store.associate(root, record["id"])
+                for record in unchanged:
+                    report(record)
+                unchanged.clear()
+
             window = workers * 2
             while len(pending) < window and enqueue():
                 pass
-            completed = 0
             while pending and not cancel.is_set():
                 asset, fingerprint, kind, future = pending.popleft()
+                if kind == "cached":
+                    unchanged.append(future.result())
+                    if len(unchanged) >= SAVE_TOGETHER:
+                        save_unchanged()
+                    enqueue()
+                    continue
+                save_unchanged()  # results appear in order, and none waits for a slow photo
                 outcome = future.result()
                 if kind == "fresh":
                     record, thumbnail = outcome
@@ -348,15 +371,10 @@ def scan(
                     if outcome:
                         store.save_fields(asset.id, outcome)
                     store.associate(root, asset.id)
-                else:
-                    record = outcome
-                    store.associate(root, asset.id)
-                records.append(record)
-                completed += 1
-                progress(completed, total, asset.primary.name)
-                ready(record)
+                report(record)
                 if not cancel.is_set():
                     enqueue()
+            save_unchanged()
             for *_, future in pending:
                 future.cancel()
         stopped = cancel.is_set()

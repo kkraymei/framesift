@@ -7,7 +7,7 @@ group; bucket members that belong to no group are collected under "其他照片"
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .advice import CATEGORIES, CATEGORY_OF, dynamic_flags, waived
@@ -147,10 +147,12 @@ class Library:
         self._distances: dict[tuple[str, str], tuple[dict, dict, float | None]] = {}
         self._parsed: dict[str, tuple[dict, object]] = {}
         self._vectors: dict[str, tuple[object, object]] = {}
+        self._counted: tuple[int, dict[str, int]] = (0, {})  # records seen by counts(), and its result
 
     # ----- content -------------------------------------------------------------------------
     def set_records(self, records: list[dict]):
         self.records = list(records)
+        self._counted = (0, {})
         self.by_id = {r["id"]: r for r in self.records}
         self._distances.clear()
         self._parsed.clear()
@@ -161,6 +163,7 @@ class Library:
         if record["id"] in self.by_id:
             index = next(i for i, r in enumerate(self.records) if r["id"] == record["id"])
             self.records[index] = record
+            self._counted = (0, {})
         else:
             self.records.append(record)
         self.by_id[record["id"]] = record
@@ -323,28 +326,29 @@ class Library:
         }
 
     # ----- sidebar -------------------------------------------------------------------------
-    def counts(self) -> dict[str, int]:
-        counts = {
-            "all": len(self.records),
-            "similar": len(self.groups),
-            "flagged": sum(bool(flagged(r)) for r in self.records),
-            "keep": sum(r.get("mark") == "keep" for r in self.records),
-            "review": sum(r.get("mark") == "review" for r in self.records),
-            "ignore": sum(r.get("mark") == "ignore" for r in self.records),
-            "errors": sum(bool(r.get("error")) for r in self.records),
-            "subjects": len(self.records),
-        }
-        for record in self.records:
+    def counts(self, appended: bool = False) -> dict[str, int]:
+        """``appended`` adds only the photos that arrived since the last call. It is for a running
+        scan, which asks several times a second; anything else may have changed older photos."""
+        done, counts = self._counted if appended else (0, {})
+        counts = dict(counts) or dict.fromkeys(("flagged", "keep", "review", "ignore", "errors"), 0)
+        counts.update(all=len(self.records), similar=len(self.groups), subjects=len(self.records))
+        for record in self.records[done:]:
+            counts["flagged"] += bool(flagged(record))
+            counts["errors"] += bool(record.get("error"))
+            if record.get("mark"):
+                counts[record["mark"]] += 1
             subject = effective_subject(record)
             key = f"subject:{subject['primary']}"
             counts[key] = counts.get(key, 0) + 1
             if subject["primary"] == "人物":
                 counts[f"{key}:{subject['action']}"] = counts.get(f"{key}:{subject['action']}", 0) + 1
-        return counts
+        self._counted = (len(self.records), counts)
+        return dict(counts)
 
-    def person_actions(self) -> list[str]:
+    def person_actions(self, counts: dict[str, int] | None = None) -> list[str]:
         """Known actions first, then any stored action names, then the unset action."""
-        seen = [effective_subject(r)["action"] for r in self.records if effective_subject(r)["primary"] == "人物"]
+        prefix = "subject:人物:"
+        seen = [key.removeprefix(prefix) for key in counts or self.counts() if key.startswith(prefix)]
         return [a for a in dict.fromkeys([*ACTIONS, "", *seen]) if a in seen]
 
     # ----- sections ------------------------------------------------------------------------
@@ -422,8 +426,10 @@ class Library:
             return self._similar_sections(filters)
         if view == "subjects" or view.startswith("subject:"):
             return self._subject_sections(view, filters)
-        values = self._sorted([r for r in self.records if self.in_view(r, view) and self.passes(r, filters)],
-                              filters.sort)
+        values = self.records
+        if view != "all" or replace(filters, sort="default") != Filters():
+            values = [r for r in values if self.in_view(r, view) and self.passes(r, filters)]
+        values = self._sorted(values, filters.sort)
         return [Section(view, view_title(view), [r["id"] for r in values], 1, total=len(values))]
 
     def _similar_sections(self, filters: Filters) -> list[Section]:

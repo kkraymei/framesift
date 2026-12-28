@@ -11,6 +11,7 @@ class Signals(QObject):
     failed = Signal(str)
     progress = Signal(int, int, str)
     item = Signal(object)
+    items = Signal(list)
     finished = Signal()
 
 

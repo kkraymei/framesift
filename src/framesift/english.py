@@ -240,6 +240,8 @@ CATALOG: dict[str, str] = {
     "正在显影 RAW…": "Developing RAW…",
     "正在启动索尼 Edit…": "Starting Sony Edit…",
     "正在收尾…": "Finishing…",
+    "扫描意外中断（代码 {0}）。已完成的结果已保存，可以重新扫描。":
+        "The scan stopped unexpectedly (code {0}). Finished results are saved, and you can scan again.",
     "正在停止，先完成当前照片…": "Stopping after the current photo…",
     "已显影 {0} 张 RAW：{1}": "Developed {0} RAW {0|file|files}: {1}",
     "已显影 {0} 张": "Developed {0} {0|photo|photos}",

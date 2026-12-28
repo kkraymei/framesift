@@ -118,6 +118,7 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self._batch_depth = 0
+        self._roots: dict[Path, str] = {}
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS assets (
                 id TEXT PRIMARY KEY, root TEXT NOT NULL, fingerprint TEXT NOT NULL,
@@ -155,6 +156,10 @@ class Store:
             if not self._batch_depth:
                 self.db.commit()
 
+    def _root(self, root: Path) -> str:
+        """The folder's stored name. Remembered from the start of a scan, as every photo asks for it."""
+        return self._roots.get(root) or str(root.resolve())
+
     def register_root(self, root: Path):
         root = root.resolve(strict=True)
         validate_separation(root, self.directory)
@@ -162,12 +167,13 @@ class Store:
         self._commit()
 
     def begin_scan(self, root: Path):
-        self.db.execute("DELETE FROM root_assets WHERE root=?", (str(root.resolve()),))
+        self._roots = {root: str(root.resolve())}
+        self.db.execute("DELETE FROM root_assets WHERE root=?", (self._root(root),))
         self._commit()
 
     def associate(self, root: Path, identity: str):
         self.db.execute(
-            "INSERT OR IGNORE INTO root_assets(root,id) VALUES (?,?)", (str(root.resolve()), identity)
+            "INSERT OR IGNORE INTO root_assets(root,id) VALUES (?,?)", (self._root(root), identity)
         )
         self._commit()
 
@@ -211,10 +217,10 @@ class Store:
             ON CONFLICT(id) DO UPDATE SET root=excluded.root,
                 fingerprint=excluded.fingerprint, record=excluded.record
         """,
-            (record["id"], str(root.resolve()), fingerprint, json.dumps(data, ensure_ascii=False)),
+            (record["id"], self._root(root), fingerprint, json.dumps(data, ensure_ascii=False)),
         )
         self.db.execute(
-            "INSERT OR IGNORE INTO root_assets(root,id) VALUES (?,?)", (str(root.resolve()), record["id"])
+            "INSERT OR IGNORE INTO root_assets(root,id) VALUES (?,?)", (self._root(root), record["id"])
         )
         row = self.db.execute(f"SELECT {_RECORD_COLUMNS} WHERE a.id=?", (record["id"],)).fetchone()
         stored = _row_record(row)
@@ -228,6 +234,17 @@ class Store:
             (str(root.resolve()),),
         )
         return sorted((_row_record(row) for row in rows), key=lambda v: v["primary"].casefold())
+
+    def sample(self, root: Path, limit: int) -> tuple[int, list[dict]]:
+        """How many photos the folder has, and a few of them. IDs are hashes, so the first ones
+        in ID order are a random choice; reading the whole library would take seconds."""
+        key = str(root.resolve())
+        (count,) = self.db.execute("SELECT COUNT(*) FROM root_assets WHERE root=?", (key,)).fetchone()
+        rows = self.db.execute(
+            f"SELECT {_RECORD_COLUMNS} JOIN root_assets m ON a.id=m.id WHERE m.root=? ORDER BY m.id LIMIT ?",
+            (key, limit),
+        )
+        return count, [_row_record(row) for row in rows]
 
     def annotate(self, identity: str, mark: str, note: str, dismissed: list[str]):
         self.annotate_many([(identity, mark, note, dismissed)])

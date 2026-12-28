@@ -43,6 +43,8 @@ class Embedder:
 
         options = ort.SessionOptions()
         options.intra_op_num_threads = 2
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")  # threads wait idle
+        options.enable_cpu_mem_arena = False  # it would keep the memory of every parallel run
         options.log_severity_level = 3
         self.session = ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
 
