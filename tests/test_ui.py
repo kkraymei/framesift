@@ -181,12 +181,13 @@ def test_similar_groups_are_collapsible_sections_with_compare(application, four)
     assert window.selected_records() == []
     window.gallery.toggle(first) if window.gallery.is_collapsed(sections[0]) else None
     assert not window.gallery.is_collapsed(window.gallery.sections[0])
-    # One selected photo does not narrow a group comparison.
+    # One selected photo does not narrow a group comparison, but it comes first.
     window.gallery.select([sections[0].ids[1]])
     click(window, header_part(window, first, "compare"))
     drain(application, window)
     assert window.comparing
-    assert [p.record["id"] for p in window.panels] == sections[0].ids
+    assert [p.record["id"] for p in window.panels] == sections[0].ids[::-1]
+    assert window.active_panel is window.panels[0]
     assert window.compare.title.text() == "相似组 01"
     window.show_library()
     window.gallery.setFocus()

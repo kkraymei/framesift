@@ -9,8 +9,6 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QLibraryInfo, QObject, QTimer, QTranslator
 
-from .i18n import tr
-
 MACOS = sys.platform == "darwin"
 
 
@@ -27,28 +25,23 @@ def keys(text: str, macos: bool = MACOS) -> str:
     return text.replace("Ctrl", "⌘").replace("F1", "⌘?")
 
 
-class _MenuNames(QTranslator):
-    """Qt still names the application menu's item "Preferences"; macOS 13 renamed it."""
-
-    def isEmpty(self):
-        return False
-
-    def translate(self, context, source, disambiguation=None, n=-1):
-        return tr("设置…") if context == "MAC_APPLICATION_MENU" and source.startswith("Preferences") else None
-
-
 _translators: list[QTranslator] = []
 
 
 def install_translation(application, language: str) -> None:
     """Match what Qt itself provides (application menu, dialog buttons) to the interface."""
+    # Only translators without Python code: Qt also asks them in the threads that read images,
+    # where waiting for the interpreter can block two threads for good.
     while _translators:
         application.removeTranslator(_translators.pop())
     translator = QTranslator(application)
     folder = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
     if language == "zh" and translator.load("qtbase_zh_CN", folder):
         _translators.append(translator)
-    _translators.append(_MenuNames(application))  # asked first, because it is installed last
+    # Qt still names the application menu's item "Preferences"; macOS 13 renamed it.
+    menu = QTranslator(application)
+    if menu.load(f"menu_{language}.qm", str(Path(__file__).parent / "resources")):
+        _translators.append(menu)  # asked first, because it is installed last
     for installed in _translators:
         application.installTranslator(installed)
 

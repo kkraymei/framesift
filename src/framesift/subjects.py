@@ -516,6 +516,7 @@ class SubjectRecognizer:
             options.execution_mode = self._ort.ExecutionMode.ORT_SEQUENTIAL
             options.add_session_config_entry("session.intra_op.allow_spinning", "0")
             options.add_session_config_entry("session.inter_op.allow_spinning", "0")
+            options.enable_cpu_mem_arena = False  # see embedding.py
             session = self._ort.InferenceSession(
                 str(path), sess_options=options, providers=["CPUExecutionProvider"]
             )

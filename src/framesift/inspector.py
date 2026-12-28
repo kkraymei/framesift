@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from statistics import median
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -73,6 +74,9 @@ class Inspector(QWidget):
     dismissToggled = Signal()
     judgementEdited = Signal(object)  # the active photo's manual entries (dict), {} to clear
     genreChanged = Signal(str)  # "" for automatic (by subject)
+    pickingRequested = Signal()  # overview: start or continue with the similar groups
+    viewRequested = Signal(str)  # overview: a sidebar view
+    expertToggled = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -105,10 +109,16 @@ class Inspector(QWidget):
         self.detail_source = label("", "caption", wrap=True)
         header.addWidget(self.detail_source)
         layout.addLayout(header)
+        self.overview: dict[str, int] = {}
+        self.busy = False
+        self.overview_card = self._build_overview()
+        layout.addWidget(self.overview_card)
 
-        rating_card = Card(tr("评分与标记"))
+        # In the order of deciding: the photographer's own choice, what speaks for or against the
+        # photo, how it compares with its group, and only then the measurements behind that.
+        rating_card = Card(tr("我的选择"))
         stars_row = QHBoxLayout()
-        stars_row.addWidget(label(tr("星级"), "secondary"))
+        stars_row.addWidget(label(tr("我的星级"), "secondary"))
         stars_row.addStretch()
         self.rating = StarRating(19)
         self.rating.rated.connect(self._rated)
@@ -136,14 +146,10 @@ class Inspector(QWidget):
         self.judging = False
         self.genre = ""
 
-        quality = Card(tr("质量提示"))
-        self.summary = label("", wrap=True)
-        quality.add(self.summary)
+        quality = Card(tr("选片建议"))
+        quality.title.setToolTip(tr("由程序自动给出，供挑选时参考，不会改变你的标记和星级。"))
         self.detail_flags = label("", wrap=True)
         quality.add(self.detail_flags)
-        self.intent = label("", "caption", wrap=True, selectable=True)
-        self.intent.setToolTip(tr("把同一相似组（连拍）放在一起看得出的拍摄意图：整组都这样拍按有意处理，只有个别张不同按失误处理。"))
-        quality.add(self.intent)
         # One block per kind of problem, headed by the same mark the gallery tiles show.
         self.advice = QWidget()
         self.advice.setToolTip(tr("按类别列出问题、能否后期补救和修改建议。原因由测量值与拍摄参数推断，仅供参考。"))
@@ -153,15 +159,36 @@ class Inspector(QWidget):
         quality.add(self.advice)
         # Set by the window: (record, flag keys) -> same-group photos without those problems.
         self.peers = None
-        self.dismiss_button = link_button(tr("忽略这些提示"))
+        self.dismiss_button = link_button(tr("隐藏本张质量提示"))
         self.dismiss_button.setToolTip(tr("仅隐藏当前已有提示，保留测量值。再次点击可恢复提示。"))
         self.dismiss_button.clicked.connect(self.dismissToggled)
         self.alternative_button = button(tr("对比替代片"), "compare", tip=tr("查看同组最多 3 张无提示候选"))
         self.alternative_button.hide()
         quality.add(self.alternative_button)
         quality.add(self.dismiss_button)
+
+        # Same-group facts, so that a number is never read without what it is compared to.
+        self.members = None  # set by the window: record -> its whole similar group
+        self.basis_card = Card(tr("与同组比较"))
+        self.basis = label("", "secondary", wrap=True, selectable=True)
+        self.basis_card.add(self.basis)
+        self.intent = label("", "caption", wrap=True, selectable=True)
+        self.intent.setToolTip(tr("把同一相似组（连拍）放在一起看得出的拍摄意图：整组都这样拍按有意处理，只有个别张不同按失误处理。"))
+        self.basis_card.add(self.intent)
+
+        expert = Card(tr("专业数据"))
+        self.expert_toggle = link_button("", tr("技术参考分、直方图、清晰度和曝光测量值，以及判断依据"))
+        self.expert_toggle.clicked.connect(lambda: self.set_expert(not self.expert_shown, notify=True))
+        expert.add(self.expert_toggle)
+        self.expert_body = QWidget()
+        measurements = QVBoxLayout(self.expert_body)
+        measurements.setContentsMargins(0, 0, 0, 0)
+        measurements.setSpacing(8)
+        expert.add(self.expert_body)
+        self.summary = label("", wrap=True)
+        measurements.addWidget(self.summary)
         self.histogram = Histogram()
-        quality.add(self.histogram)
+        measurements.addWidget(self.histogram)
         self.histogram.setToolTip(tr("亮度直方图 · 对数纵轴（左蓝：暗部 · 右红：高光）"))
         self.histogram.setAccessibleName(tr("亮度直方图"))
         self.metric_rows = {key: Row(name) for key, name in (
@@ -169,14 +196,11 @@ class Inspector(QWidget):
             ("luma", tr("平均亮度")), ("raw", tr("RAW 饱和采样")),
         )}
         for row in self.metric_rows.values():
-            quality.add(row)
-        self.evidence_toggle = link_button(tr("显示判断依据"))
-        self.evidence_toggle.clicked.connect(self._toggle_evidence)
-        quality.add(self.evidence_toggle)
+            measurements.addWidget(row)
         self.detail_evidence = label("", "caption", wrap=True, selectable=True)
-        self.detail_evidence.hide()
-        quality.add(self.detail_evidence)
+        measurements.addWidget(self.detail_evidence)
         layout.addWidget(quality)
+        layout.addWidget(self.basis_card)
 
         # Describes how the frame is arranged; deliberately carries no score or verdict.
         self.composition_card = Card(tr("构图"))
@@ -188,7 +212,6 @@ class Inspector(QWidget):
         self.composition_layout.setContentsMargins(0, 0, 0, 0)
         self.composition_layout.setSpacing(6)
         self.composition_card.add(self.composition_list)
-        layout.addWidget(self.composition_card)
 
         self.roi_card = Card(tr("局部比较"))
         self.roi_result = label(
@@ -197,6 +220,8 @@ class Inspector(QWidget):
         )
         self.roi_card.add(self.roi_result)
         layout.addWidget(self.roi_card)
+        layout.addWidget(expert)
+        layout.addWidget(self.composition_card)
 
         subject = Card(tr("主体分类"))
         self.subject_primary = PopUpButton()
@@ -236,13 +261,78 @@ class Inspector(QWidget):
         notes.add(self.note)
         layout.addWidget(notes)
 
-        self.cards = [rating_card, quality, self.composition_card, subject, exif, notes]
+        self.cards = [rating_card, quality, expert, self.composition_card, subject, exif, notes]
+        self.set_expert(False)
         layout.addStretch()
         layout.addWidget(label(tr("自动提示用于辅助检查，不能确定摄影意图；JPEG 提示不代表 RAW 数据已丢失。"), "caption", wrap=True))
         for box in body.findChildren(PopUpButton):
             box.setMinimumWidth(136 if box.property("score") else 90)  # shrink rather than push the cards out of the panel
         self.set_compare_mode(False)
         self.show_records([], None)
+
+    # ----- overview ------------------------------------------------------------------------
+    def _build_overview(self) -> Card:
+        """Shown while no photo is selected: what the scan found and where to go from there."""
+        card = Card()
+        self.overview_rows = {key: card.add(Row(name)) for key, name in (
+            ("photos", tr("照片数")), ("groups", tr("相似组")), ("progress", tr("挑选进度")), ("marks", tr("保留／待检查／忽略")),
+        )}
+        self.picking_button = card.add(button(tr("开始选片"), "compare", accent=True))
+        self.picking_button.clicked.connect(self.pickingRequested)
+        self.overview_links = {}
+        for key, view in (("keep", "keep"), ("review", "review"), ("flagged", "flagged"), ("all", "all")):
+            link = card.add(link_button(""))
+            link.clicked.connect(lambda _=False, v=view: self.viewRequested.emit(v))
+            self.overview_links[key] = link
+        self.overview_note = card.add(label(tr("有质量提示的照片也可能在相似组中。"), "caption", wrap=True))
+        card.hide()
+        return card
+
+    def show_overview(self, data: dict[str, int], busy: bool):
+        self.overview, self.busy = data, busy
+        if self.active is None:
+            self._show_overview()
+
+    def _show_overview(self):
+        data = self.overview
+        self.overview_card.setVisible(bool(data.get("photos")) and not self.busy)
+        if self.busy:
+            self.detail_name.setText(tr("正在处理照片…"))
+            self.detail_source.setText(tr("可以先浏览已完成的照片。"))
+            return
+        if not data.get("photos"):
+            self.detail_name.setText(tr("尚未选择照片"))
+            self.detail_source.setText(keys(tr("在照片库中点按照片查看详情；按住 Ctrl 可多选。")))
+            return
+        groups, left = data["groups"], data["open"]
+        if not groups:
+            title = tr("没有相似组")
+        elif left:
+            title = tr("选片进度") if data["started"] else tr("可以开始选片")
+        else:
+            title = tr("相似组已全部挑选")
+        self.detail_name.setText(title)
+        self.detail_source.setText(keys(tr("点按照片查看详情；按住 Ctrl 可多选。")))
+        rows = self.overview_rows
+        rows["photos"].value.setText(tr("{0} 张", data["photos"]))
+        rows["groups"].value.setText(tr("{0} 组 · {1} 张", groups, data["grouped"]))
+        rows["progress"].value.setText(tr("已完成 {0}/{1} 组", groups - left, groups))
+        rows["marks"].value.setText(f"{data['keep']} / {data['review']} / {data['ignore']}")
+        rows["groups"].setVisible(groups > 0)
+        rows["progress"].setVisible(groups > 0)
+        rows["marks"].setVisible(bool(data["keep"] or data["review"] or data["ignore"]))
+        self.picking_button.setVisible(left > 0)
+        self.picking_button.setText(tr("继续选片") if data["started"] else tr("开始选片"))
+        texts = {
+            "keep": tr("查看保留候选 {0} 张", data["keep"]) if data["keep"] else "",
+            "review": tr("复核待检查 {0} 张", data["review"]) if data["review"] else "",
+            "flagged": tr("查看质量提示 {0} 张", data["flagged"]) if data["flagged"] else "",
+            "all": tr("浏览全部照片"),
+        }
+        for key, link in self.overview_links.items():
+            link.setText(texts[key])
+            link.setVisible(bool(texts[key]))
+        self.overview_note.setVisible(bool(groups and data["flagged"]))
 
     # ----- outgoing -----------------------------------------------------------------------
     def _rated(self, value: int):
@@ -268,10 +358,12 @@ class Inspector(QWidget):
         if not self._updating and self.active is not None:
             self.subjectChosen.emit(value)
 
-    def _toggle_evidence(self):
-        visible = not self.detail_evidence.isVisible()
-        self.detail_evidence.setVisible(visible)
-        self.evidence_toggle.setText(tr("隐藏判断依据") if visible else tr("显示判断依据"))
+    def set_expert(self, shown: bool, notify: bool = False):
+        self.expert_shown = shown
+        self.expert_body.setVisible(shown)
+        self.expert_toggle.setText(tr("隐藏专业数据") if shown else tr("显示专业数据"))
+        if notify:
+            self.expertToggled.emit(shown)
 
     # ----- incoming ---------------------------------------------------------------------------
     def set_compare_mode(self, comparing: bool):
@@ -290,8 +382,8 @@ class Inspector(QWidget):
             for card in self.cards:
                 card.setVisible(enabled)
             if not active:
-                self.detail_name.setText(tr("尚未选择照片"))
-                self.detail_source.setText(keys(tr("在照片库中点按照片查看详情；按住 Ctrl 可多选。")))
+                self._show_overview()
+                self.basis_card.hide()
                 self.rating.set_value(0)
                 self.marks.set_value("")
                 self.selection_hint.clear()
@@ -302,7 +394,6 @@ class Inspector(QWidget):
                 self.histogram.set_values([])
                 for row in self.metric_rows.values():
                     row.hide()
-                self.evidence_toggle.hide()
                 self.detail_evidence.clear()
                 self.subject_primary.setCurrentIndex(self.subject_primary.findData("待确认"))
                 self.subject_action.setCurrentIndex(0)
@@ -312,6 +403,7 @@ class Inspector(QWidget):
                 self.detail_metadata.clear()
                 self.note.clear()
                 return
+            self.overview_card.hide()
             many = len(records) > 1
             self.detail_name.setText(tr("已选 {0} 张照片", len(records)) if many else Path(active["primary"]).name)
             source = tr("{0} · 分析来源：{1}", active['kind'], say(active.get('source', tr('未知'))))
@@ -328,6 +420,7 @@ class Inspector(QWidget):
             self.selection_hint.setVisible(many)
             self.selection_hint.setText(tr("评分、标记与主体修正将同时应用到所选照片。") if many else "")
             self._show_quality(active)
+            self._show_basis(active)
             self._show_composition(active)
             self._show_judging(active, many)
             subject = effective_subject(active)
@@ -377,15 +470,12 @@ class Inspector(QWidget):
         else:
             self.detail_flags.setProperty("role", "secondary")
             self.detail_flags.setText(
-                tr("提示已人工忽略") if record.get("dismissed") else tr("暂无自动提示（不代表质量合格）")
+                tr("本张质量提示已隐藏") if record.get("dismissed") else tr("暂无自动提示（不代表质量合格）")
             )
         self.detail_flags.style().unpolish(self.detail_flags)
         self.detail_flags.style().polish(self.detail_flags)
         # The findings below already say it; repeat only what they leave out.
         self.detail_flags.setVisible(bool(self.detail_flags.text()))
-        intent = describe(record.get("_group"))
-        self.intent.setText(tr("拍摄意图：") + say(intent) if intent else "")
-        self.intent.setVisible(bool(intent))
         self._show_advice(items)
         info = review_evidence(record)
         score = technical(record)
@@ -400,7 +490,7 @@ class Inspector(QWidget):
         self.summary.setToolTip(tr("默认权重为局部 50、全图 30、曝光 20，缺项重新分配。闭眼等提示会扣分，与人工星级独立。"))
         has_flags = bool(messages or record.get("dismissed"))
         self.dismiss_button.setVisible(has_flags and len(self.records) <= 1)
-        self.dismiss_button.setText(tr("恢复自动质量提示") if record.get("dismissed") else tr("忽略这些提示"))
+        self.dismiss_button.setText(tr("恢复自动质量提示") if record.get("dismissed") else tr("隐藏本张质量提示"))
         self.histogram.set_values(a.get("luma_histogram", []))
         values = {
             "sharpness": f"{a.get('sharpness', 0):.1f}",
@@ -420,7 +510,47 @@ class Inspector(QWidget):
             )
         text = "\n".join(say(e) for e in evidence if e)
         self.detail_evidence.setText(text)
-        self.evidence_toggle.setVisible(bool(text))
+        self.detail_evidence.setVisible(bool(text))
+
+    def _show_basis(self, record: dict):
+        members = self.members(record) if self.members else []
+        others = [m for m in members if m["id"] != record["id"]]
+        intent = describe(record.get("_group"))
+        self.intent.setText(tr("拍摄意图：") + say(intent) if intent else "")
+        self.intent.setVisible(bool(intent))
+        self.basis_card.setVisible(bool(others))
+        if not others:
+            return
+
+        def value(photo, key):
+            analysis = photo.get("analysis") or {}
+            return None if photo.get("error") else analysis.get(key)
+
+        lines = []
+        # No narrow edges means nothing to measure, so such photos can't be ranked.
+        measured = [value(m, "sharpness") for m in members
+                    if value(m, "sharpness") and value(m, "focus_measurable") is not False]
+        own = value(record, "sharpness")
+        if own and value(record, "focus_measurable") is not False and len(measured) > 1:
+            place = 1 + sum(v > own for v in measured)
+            lines.append(tr("清晰度：本组第 {0}／{1}，仅供参考", place, len(measured)))
+        else:
+            lines.append(tr("清晰度：可比较的样本不足，未排序"))
+        clean = sum(not flagged(m) for m in others)
+        if own_flags := len(flagged(record)):
+            lines.append(tr("质量提示：本张 {0} 项，同组另有 {1} 张没有提示", own_flags, clean) if clean
+                         else tr("质量提示：本张 {0} 项，同组其他照片也都有提示", own_flags))
+        elif clean < len(others):
+            lines.append(tr("质量提示：本张没有，同组另有 {0} 张有提示", len(others) - clean))
+        else:
+            lines.append(tr("质量提示：整组都没有"))
+        luma = [v for m in others if (v := value(m, "mean_luma")) is not None]
+        if luma and value(record, "mean_luma") is not None:
+            difference = value(record, "mean_luma") - median(luma)
+            if abs(difference) >= 10:
+                lines.append(tr("亮度：比同组中间值亮 {0:.0f}", difference) if difference > 0
+                             else tr("亮度：比同组中间值暗 {0:.0f}", -difference))
+        self.basis.setText("\n".join(lines))
 
     def _show_advice(self, items: list[dict]):
         _clear_layout(self.advice_layout)

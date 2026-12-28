@@ -10,6 +10,7 @@ from PySide6.QtCore import QRectF, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QActionGroup, QFont, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractScrollArea,
+    QBoxLayout,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -21,8 +22,9 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .analysis import analyze
+from .culling import ROUND
 from .decoder import decode_asset, rawpy
-from .desktop import MACOS
+from .desktop import MACOS, keys
 from .i18n import say, tr
 from .icons import paint_icon
 from .library import FLAG_NAMES
@@ -30,9 +32,18 @@ from .models import from_record
 from .review import evidence
 from .thumbcache import ThumbnailCache
 from .viewer import PhotoPanel, af_marker, outline_subjects, panel_style, pil_to_qimage
-from .widgets import ElidedLabel, SegmentedControl, button, menu_section, tool_button
+from .widgets import (
+    AdaptiveBar,
+    ElidedLabel,
+    SegmentedControl,
+    button,
+    link_button,
+    menu_section,
+    set_accent,
+    tool_button,
+)
 
-MAX_PANELS = 4
+MAX_PANELS = ROUND
 
 
 class Filmstrip(QAbstractScrollArea):
@@ -140,14 +151,16 @@ class Filmstrip(QAbstractScrollArea):
             painter.restore()
             if identity in self.included:
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.setPen(QPen(p.q("accent"), 3 if identity == self.active else 2))
+                # Blue marks the current photo only, as on the panels; the others are just on screen.
+                colour = p.q("accent" if identity == self.active else "secondary")
+                painter.setPen(QPen(colour, 3 if identity == self.active else 2))
                 painter.drawRoundedRect(rect.adjusted(-1, -1, 1, 1), 7, 7)
                 number = self.included.index(identity) + 1
                 badge = QRectF(rect.right() - 20, rect.top() + 4, 16, 16)
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(p.q("accent"))
+                painter.setBrush(colour)
                 painter.drawEllipse(badge)
-                painter.setPen(p.q("accent_text"))
+                painter.setPen(p.q("accent_text" if identity == self.active else "photo_bg"))
                 painter.setFont(theme.font(10, QFont.Weight.Bold))
                 painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, str(number))
             mark = record.get("mark", "")
@@ -171,6 +184,11 @@ class ComparePage(QWidget):
     activeChanged = Signal(object)  # record dict
     contextChanged = Signal()  # members of the comparison changed
     keepOnly = Signal()
+    alsoKeep = Signal()  # keep the current photo and leave the others as they are
+    ignoreProtected = Signal()  # also ignore the photos the last decision left alone
+    advance = Signal()  # next round, next unfinished group, or done
+    skipGroup = Signal()
+    undoRequested = Signal()
     stepGroup = Signal(int)
     message = Signal(str)
     roiChanged = Signal(str)
@@ -188,15 +206,21 @@ class ComparePage(QWidget):
         self.review_ids: list[str] = []
         self.context_title = ""
         self.has_groups = False
+        self.candidate: str | None = None
+        self.next_step = "keep"  # what Return does: "keep" or "advance"
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        bar = QWidget()
+        bar = AdaptiveBar(self._arrange_tools)
         bar.setObjectName("toolbar")
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(6, 5, 12, 5)
+        bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self._bar_halves = QBoxLayout(QBoxLayout.Direction.LeftToRight, bar)
+        self._bar_halves.setContentsMargins(6, 5, 12, 5)
+        self._bar_halves.setSpacing(3)
+        row = QHBoxLayout()
         row.setSpacing(3)
+        self._bar_halves.addLayout(row, 1)
         self.back_button = button(tr("照片库"), "chevron.left", flat=True, tip=tr("返回照片库（Esc）"))
         self.back_button.clicked.connect(self.back)
         row.addWidget(self.back_button)
@@ -216,14 +240,18 @@ class ComparePage(QWidget):
         row.addWidget(self.next_group)
         row.addSpacing(8)
         self.zoom = SegmentedControl([(tr("适应"), "fit"), ("100%", "actual")],
-                                     tips=[tr("完整显示各照片（F）"), tr("按当前载入像素 1:1 显示；判断合焦前请载入原始像素")])
+                                     tips=[tr("完整显示各照片（F）"), tr("按当前载入像素 1:1 显示；判断合焦前请载入原始像素") + tr("（Z）")])
         self.zoom.setFixedWidth(max(118, self.zoom.sizeHint().width()))
         self.zoom.changed.connect(self._zoom_changed)
         row.addWidget(self.zoom)
-        self.sync = tool_button("link", tr("同步各照片的缩放与位置"), checkable=True)
+        row = QHBoxLayout()
+        row.setSpacing(3)
+        self._bar_halves.addLayout(row)
+        self._tool_row = row
+        self.sync = tool_button("link", tr("同步各照片的缩放与位置（S）"), tr("同步"), checkable=True)
         self.sync.setChecked(True)
         row.addWidget(self.sync)
-        self.overlay_button = tool_button("circle.half", tr("细节热力图与曝光覆盖"))
+        self.overlay_button = tool_button("circle.half", tr("细节热力图与曝光覆盖"), tr("覆盖"))
         self.overlay_button.setPopupMode(self.overlay_button.ToolButtonPopupMode.InstantPopup)
         overlay_menu = QMenu(self.overlay_button)
         self.overlay_group = QActionGroup(self)
@@ -236,7 +264,8 @@ class ComparePage(QWidget):
         self.overlay_group.triggered.connect(lambda *_: self.refresh_overlays())
         self.overlay_button.setMenu(overlay_menu)
         row.addWidget(self.overlay_button)
-        self.focus_button = tool_button("scope", tr("焦点峰值：绿色标出细节边缘（不是相机 AF 点）"), checkable=True)
+        self.focus_button = tool_button("scope", tr("焦点峰值：绿色标出细节边缘（不是相机 AF 点）") + tr("（P）"), tr("峰值"),
+                                        checkable=True)
         self.focus_button.setPopupMode(self.focus_button.ToolButtonPopupMode.MenuButtonPopup)
         focus_menu = QMenu(self.focus_button)
         menu_section(focus_menu, tr("焦点峰值灵敏度"))
@@ -254,7 +283,7 @@ class ComparePage(QWidget):
         self.af_button = tool_button(
             "af", tr("相机对焦点：拍摄时相机对焦的位置（读取自索尼照片文件）。绿色为落在主要主体上，"
             "黄色为落在其他主体上或紧挨主体，橙色为离识别到的主体都较远，白色为没有识别主体可比较。"
-            "只标位置，不判断是否合焦；点右侧箭头可 1:1 放大到对焦点并打开焦点峰值。"), checkable=True,
+            "只标位置，不判断是否合焦；点右侧箭头可 1:1 放大到对焦点并打开焦点峰值。") + tr("（A）"), tr("对焦点"), checkable=True,
         )
         self.af_button.setPopupMode(self.af_button.ToolButtonPopupMode.MenuButtonPopup)
         af_menu = QMenu(self.af_button)
@@ -267,18 +296,18 @@ class ComparePage(QWidget):
             "outline", tr("主体描边：细虚线，按类别着色——黄色人物，青色飞机，紫色汽车，绿色动物，白色其他。"
             "主要主体线条稍粗；被画面边缘裁切的主体用红色短条标出出框的边。"
             "天空等纯净背景下沿轮廓描边，其余画出主体框。只描置信度不低于 40% 的检测，低置信度不描；主体是人物等时不描道具。"
-            "需先识别主体。"), checkable=True,
+            "需先识别主体。") + tr("（O）"), tr("描边"), checkable=True,
         )
         self.outline_button.toggled.connect(lambda *_: self.refresh_overlays())
         row.addWidget(self.outline_button)
         self.guide_button = tool_button(
             "grid", tr("构图线：显示识别出构图类型的依据。白线为三分线或中线，黄点为主体落点；"
-            "橙色为对角线，蓝色为水平或竖直线，红色为汇聚线及汇聚点，绿色为对称轴。只描述构图，不评价好坏。"),
-            checkable=True,
+            "橙色为对角线，蓝色为水平或竖直线，红色为汇聚线及汇聚点，绿色为对称轴。只描述构图，不评价好坏。") + tr("（G）"),
+            tr("构图线"), checkable=True,
         )
         self.guide_button.toggled.connect(lambda *_: self.refresh_overlays())
         row.addWidget(self.guide_button)
-        self.tools_button = tool_button("ellipsis.circle", tr("复核工具：人脸、关键区域、对齐、框选跟踪与找图"))
+        self.tools_button = tool_button("ellipsis.circle", tr("复核工具：人脸、关键区域、对齐、框选跟踪与找图"), tr("复核"))
         self.tools_button.setPopupMode(self.tools_button.ToolButtonPopupMode.InstantPopup)
         tools = QMenu(self.tools_button)
         for name, mode, tip in (
@@ -307,12 +336,15 @@ class ComparePage(QWidget):
         self.full_button = button(tr("原始像素"), tip=tr("载入当前照片的原始像素并复核清晰度；RAW＋JPEG 可选择 RAW 解码"))
         self.full_button.clicked.connect(self.load_full)
         row.addWidget(self.full_button)
-        row.addSpacing(8)
-        self.keep_button = button(tr("仅保留此张"), "check.circle", accent=True,
-                                  tip=tr("将当前照片标为保留，对比中的其他照片标为忽略（可随时更改）"))
-        self.keep_button.clicked.connect(self.keepOnly)
-        row.addWidget(self.keep_button)
+        row.addStretch()
         layout.addWidget(bar)
+        self.bar = bar
+        self.named_tools = (self.sync, self.overlay_button, self.focus_button, self.af_button, self.outline_button,
+                            self.guide_button, self.tools_button)
+        self._named_width, self._named_row = bar.sizeHint().width(), row.sizeHint().width()
+        self._name_tools(False)
+        self._icon_width = bar.sizeHint().width()
+        self._name_tools(True)
 
         self.tracked = None
         self.sheet_cancel = None
@@ -326,6 +358,82 @@ class ComparePage(QWidget):
         self.filmstrip = Filmstrip(records, cache)
         self.filmstrip.toggled.connect(self.toggle_member)
         layout.addWidget(self.filmstrip)
+        layout.addWidget(self._build_decisions())
+
+    def _build_decisions(self) -> QWidget:
+        """Everything that decides about photos, apart from the tools for looking at them. The
+        filled button is the next step and is what Return does."""
+        bar = AdaptiveBar(self._arrange_decisions)
+        bar.setObjectName("toolbar")
+        bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self._decision_halves = QBoxLayout(QBoxLayout.Direction.LeftToRight, bar)
+        self._decision_halves.setContentsMargins(12, 7, 12, 7)
+        self._decision_halves.setSpacing(6)
+        texts = QVBoxLayout()
+        texts.setSpacing(0)
+        self.progress_text = ElidedLabel("", "windowTitle")
+        self.effect_text = ElidedLabel("", "caption")
+        texts.addWidget(self.progress_text)
+        texts.addWidget(self.effect_text)
+        self._decision_halves.addLayout(texts, 1)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addStretch()
+        self._decision_halves.addLayout(row)
+        self.protected_button = link_button("", tr("这些照片之前已由你标为保留或待检查，本轮没有更改。点此也标为忽略。"))
+        self.protected_button.clicked.connect(self.ignoreProtected)
+        self.undo_button = button(tr("撤销"), flat=True, tip=keys(tr("撤销上一次标记或评分，并回到当时的一轮（Ctrl+Z）")))
+        self.undo_button.clicked.connect(self.undoRequested)
+        self.skip_button = button(tr("跳过本组"), flat=True, tip=tr("不标记剩下的照片，先去下一个未完成的组"))
+        self.skip_button.clicked.connect(self.skipGroup)
+        self.also_button = button(tr("也保留"), tip=tr("只把当前照片标为保留，其他照片不变（1）。同一组可以保留多张。"))
+        self.also_button.clicked.connect(self.alsoKeep)
+        self.advance_button = button(tr("继续本组"), tip=tr("回车"))
+        self.advance_button.clicked.connect(self.advance)
+        self.keep_button = button(tr("本轮只留这张"), "check.circle", accent=True)
+        self.keep_button.clicked.connect(self.keepOnly)
+        for widget in (self.protected_button, self.undo_button, self.skip_button, self.also_button, self.advance_button,
+                       self.keep_button):
+            row.addWidget(widget)
+        return bar
+
+    def show_decisions(self, progress: str, effect: str, *, keep: str, advance: str, can_advance: bool, step: str,
+                       can_skip: bool, can_undo: bool, protected: int, note: str = ""):
+        """Filled in by the window, which knows the marks and the groups. ``note`` replaces what
+        the keep button would do once the round is decided."""
+        self.progress_text.setText(progress)
+        self.effect_text.setText(note or effect)
+        self.keep_button.setText(keep)
+        self.keep_button.setToolTip(effect)
+        self.keep_button.setAccessibleDescription(effect)
+        self.advance_button.setText(advance)
+        self.advance_button.setEnabled(can_advance)
+        self.skip_button.setVisible(self.has_groups)
+        self.skip_button.setEnabled(can_skip)
+        self.undo_button.setEnabled(can_undo)
+        self.also_button.setEnabled(bool(self.active_panel) and self.active_panel.record.get("mark") != "keep")
+        self.protected_button.setText(tr("另 {0} 张也忽略", protected) if protected else "")
+        self.protected_button.setVisible(protected > 0)
+        self.next_step = step
+        set_accent(self.keep_button, "check.circle", step == "keep")
+        set_accent(self.advance_button, None, step == "advance")
+
+    def _name_tools(self, named: bool):
+        style = Qt.ToolButtonStyle.ToolButtonTextBesideIcon if named else Qt.ToolButtonStyle.ToolButtonIconOnly
+        for widget in self.named_tools:
+            widget.setToolButtonStyle(style)
+
+    def _arrange_tools(self, width: int):
+        """Named tools while there is room, then icons alone, then a line of their own."""
+        stacked = width < self._icon_width
+        self._bar_halves.setDirection(
+            QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight)
+        self._name_tools(width >= (self._named_row + 18 if stacked else self._named_width))
+
+    def _arrange_decisions(self, width: int):
+        """A fixed limit: the photos would jump if it depended on the texts of each round."""
+        self._decision_halves.setDirection(
+            QBoxLayout.Direction.TopToBottom if width < 960 else QBoxLayout.Direction.LeftToRight)
 
     # ----- helpers ---------------------------------------------------------------------------
     @property
@@ -357,7 +465,8 @@ class ComparePage(QWidget):
         self.active_panel = None
 
     def open(self, records: list[dict], context: list[str], title: str, active_id: str | None = None,
-             has_groups: bool = False):
+             has_groups: bool = False, candidate: str | None = None):
+        self.candidate = candidate
         self.context_ids = [i for i in context if self.records_lookup(i) is not None] or [r["id"] for r in records]
         self.context_title = title
         self.has_groups = has_groups
@@ -366,6 +475,8 @@ class ComparePage(QWidget):
         columns = {1: 1, 2: 2, 3: 3, 4: 2}[len(records)]
         for index, record in enumerate(records):
             panel = PhotoPanel(record)
+            panel.candidate = record["id"] == candidate
+            panel.set_number(index + 1 if len(self.context_ids) > 1 else 0)
             self.panel_grid.addWidget(panel, index // columns, index % columns)
             panel.activated.connect(self.activate_panel)
             panel.regionSelected.connect(self.analyze_region)
@@ -394,7 +505,7 @@ class ComparePage(QWidget):
     def _update_header(self):
         self.title.setText(say(self.context_title) or tr("对比"))
         count = len(self.panels)
-        self.subtitle.setText(tr("{0} 张 · 上下文共 {1} 张", count, len(self.context_ids)) if count else "")
+        self.subtitle.setText(tr("共 {0} 张 · 本轮 {1} 张", len(self.context_ids), count) if count else "")
         self.keep_button.setEnabled(bool(self.panels))
         self.raw_button.setVisible(rawpy is not None and any(p.record.get("raw") for p in self.panels))
         self.filmstrip.set_items(self.context_ids, self.ids(),
@@ -417,7 +528,7 @@ class ComparePage(QWidget):
             active = identity
         ordered = [i for i in self.context_ids if i in ids]
         records = [self.records_lookup(i) for i in ordered]
-        self.open(records, self.context_ids, self.context_title, active, self.has_groups)
+        self.open(records, self.context_ids, self.context_title, active, self.has_groups, self.candidate)
         self.contextChanged.emit()
 
     def activate_panel(self, panel):
@@ -687,14 +798,29 @@ class ComparePage(QWidget):
             self.cycle(-1 if key == Qt.Key.Key_Left else 1)
         elif key == Qt.Key.Key_Tab:
             self.cycle(1)
-        elif key == Qt.Key.Key_F:
-            self.fit_all()
+        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (
+            event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        ):
+            if not event.isAutoRepeat():  # a key held down must not decide about several rounds
+                self.take_next_step()
         elif key == Qt.Key.Key_PageUp and self.has_groups:
             self.stepGroup.emit(-1)
         elif key == Qt.Key.Key_PageDown and self.has_groups:
             self.stepGroup.emit(1)
+        elif event.modifiers():
+            event.ignore()
+        elif key == Qt.Key.Key_F:
+            self.fit_all()
+        elif key == Qt.Key.Key_Z:
+            self.fit_all() if self.zoom.value() == "actual" else self.actual_all()
+        elif key in (tools := {Qt.Key.Key_S: self.sync, Qt.Key.Key_P: self.focus_button, Qt.Key.Key_A: self.af_button,
+                               Qt.Key.Key_O: self.outline_button, Qt.Key.Key_G: self.guide_button}):
+            tools[key].toggle()
         else:
             event.ignore()
+
+    def take_next_step(self):
+        (self.keepOnly if self.next_step == "keep" else self.advance).emit()
 
     def focusNextPrevChild(self, forward):
         # Tab cycles photo panels instead of moving keyboard focus around the toolbar.

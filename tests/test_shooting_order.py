@@ -2,6 +2,7 @@
 
 import pytest
 
+from framesift.culling import first_round
 from framesift.library import Filters, Library
 
 
@@ -49,3 +50,11 @@ def test_capture_time_sort():
     library.set_records(list(reversed(RECORDS)))
     (section,) = library.sections("all", Filters(sort="time"))
     assert section.ids == ["f", "b", "a", "e", "d", "c"]
+
+
+def test_picking_starts_with_the_earliest_photos():
+    library = Library()
+    library.set_records(RECORDS)
+    library.set_groups([["a", "e", "b", "f", "c"]])
+    (section,) = library.sections("similar", Filters(sort="time"))
+    assert first_round(section.ids, library.by_id.get, set())[0] == ["f", "b", "a", "e"]

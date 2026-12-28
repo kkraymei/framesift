@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import csv
+import gc
 import json
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThreadPool, QTimer, QUrl, Signal
@@ -32,12 +34,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, accel, afpoint, afsharp, installer, theme
+from . import __version__, accel, afpoint, afsharp, iedt, installer, theme
 from .advice import CATEGORIES, CATEGORY_MARKS
 from .compare import MAX_PANELS, ComparePage
 from .composition import EXPLAIN as COMPOSITION_EXPLAIN
 from .composition import TYPES as COMPOSITION_TYPES
 from .composition import safe_analyse as compose
+from .culling import Pass, decide, first_round, next_round, waiting
 from .decoder import Original, capabilities, decode_asset
 from .desktop import MACOS, keys
 from .gallery import Gallery
@@ -50,16 +53,19 @@ from .judging import judge
 from .library import FLAG_NAMES, SORTS, Filters, Library, Section, effective_subject, flagged, view_title
 from .models import MARKS, from_record
 from .review import technical
-from .scanner import complete, scan
+from .scanner import rescan_share
+from .scanprocess import complete
+from .scanprocess import run as scan
 from .settings import HelpDialog, SettingsDialog
 from .sidebar import Sidebar
 from .similarity import group_similar
-from .storage import Store
+from .storage import Store, new_folder
 from .subjects import VERSION, SubjectRecognizer
 from .thumbcache import ThumbnailCache
 from .update_dialog import UpdateDialog
 from .updating import Updater
 from .widgets import (
+    AdaptiveBar,
     ElidedLabel,
     EmptyState,
     PopUpButton,
@@ -79,10 +85,35 @@ MODES = [
     ("fast", "快速", "仅使用 JPEG 或 RAW 内嵌预览，不完整解码 RAW"),
     ("precise", "精细", "完整解码 RAW（最慢）"),
 ]
+STREAM_INTERVAL = 180  # ms between updates of the gallery while photos arrive
+RESCAN_NOTICE = 50  # photos to analyse anew before a scan says so first
 SENSITIVITIES = [(0.7, "保守 · 减少提示"), (1.0, "标准"), (1.5, "敏感 · 更多提示")]
 
 # Kept for callers of the previous module layout.
 __all__ = ["MainWindow", "effective_subject", "flagged", "FLAG_NAMES"]
+
+
+@dataclass
+class Round:
+    """The comparison as it was before a change, so undoing brings the same photos back."""
+
+    ids: list[str]
+    active: str
+    context: list[str]
+    title: str
+    section: str | None
+    review_ids: list[str]
+    run: Pass
+
+
+@dataclass
+class Step:
+    """One change that can be undone."""
+
+    kind: str  # "mark" or "rating"
+    values: list[tuple[str, object]]  # photo and its previous value
+    provisional: set[str]  # which of these photos were kept by a round, not by hand
+    view: Round | None = None
 
 
 class MainWindow(QMainWindow):
@@ -116,16 +147,23 @@ class MainWindow(QMainWindow):
         self._late_timer = QTimer(self, singleShot=True, interval=1500, timeout=self._merge_late)
         self.busy = False
         self.closing = False
+        self.converter = None  # the open HeicWindow, if any
         self.replaced = False  # another window took over (language change); closing must not quit
         self.errors: list[str] = []
+        self._scan_timing: tuple[str, float] | None = None
         self.view = "all"
         self.filters = Filters()
-        self._undo: list[tuple[str, list[tuple[str, object]]]] = []
+        self._undo: list[Step] = []
         self._compare_section: str | None = None
+        self._run = Pass([])  # the photos being picked from in the compare view (culling.py)
+        self._context: list[str] = []  # the filmstrip that run belongs to
+        self._provisional: set[str] = set()  # kept by a round: a better photo may replace them
+        self._last_picked = ""  # a photo of the group worked on last, to continue there
         self._sidebar_before_compare = True
         self._pending_note: dict | None = None
+        self._overview: dict[str, int] = {}  # library.progress() and mark counts, kept up to date
         self._note_timer = QTimer(self, singleShot=True, interval=400, timeout=self._flush_note)
-        self._stream_timer = QTimer(self, singleShot=True, interval=180, timeout=self.refresh_gallery)
+        self._stream_timer = QTimer(self, singleShot=True, interval=STREAM_INTERVAL, timeout=self._show_arrived)
         self._regroup_timer = QTimer(self, singleShot=True, interval=350, timeout=self._threshold_settled)
         self.glass = Glass(self)
         if glass_supported():
@@ -215,14 +253,22 @@ class MainWindow(QMainWindow):
             tr("FrameSift 在本机找出相似和连拍照片，按主体分组，便于并排比较、评分和挑选。原图始终只读。"),
             tr("也可以把文件夹拖到窗口中 · 支持 JPEG、HEIF、PNG、TIFF、WebP 和相机 RAW"),
         )
+        convert = link_button(tr("只转换格式：转换为 HEIC…"))
+        convert.clicked.connect(lambda: self.open_converter())
+        self.welcome.layout().insertWidget(self.welcome.layout().count() - 1, convert, 0, Qt.AlignmentFlag.AlignHCenter)
         self.pages.addWidget(self.welcome)
         self.pages.addWidget(self._build_library_page())
         self.compare = ComparePage(self.lookup, self.cache, self._submit, lambda: self.store)
         self.compare.search_records = lambda: self.records
         self.compare.back.connect(self.show_library)
         self.compare.activeChanged.connect(self._compare_active_changed)
-        self.compare.contextChanged.connect(self._compare_active_changed)
+        self.compare.contextChanged.connect(self._compare_members_changed)
         self.compare.keepOnly.connect(self.keep_only_active)
+        self.compare.alsoKeep.connect(lambda: self.mark_selected("keep"))
+        self.compare.ignoreProtected.connect(self.ignore_protected)
+        self.compare.advance.connect(self.advance)
+        self.compare.skipGroup.connect(self.skip_group)
+        self.compare.undoRequested.connect(self.undo_last)
         self.compare.stepGroup.connect(self.step_group)
         self.compare.message.connect(self.notify)
         self.compare.roiChanged.connect(self.inspector_roi)
@@ -232,6 +278,11 @@ class MainWindow(QMainWindow):
 
         self.inspector = Inspector()
         self.inspector.peers = lambda record, keys: self.library.peers_without(record["id"], keys)
+        self.inspector.members = lambda record: self.library.members(record["id"])
+        self.inspector.pickingRequested.connect(self.start_culling)
+        self.inspector.viewRequested.connect(self.sidebar.select)
+        self.inspector.set_expert(bool(self.store.get_setting("expert_shown", False)))
+        self.inspector.expertToggled.connect(lambda shown: self.store.set_setting("expert_shown", shown))
         self.inspector.rated.connect(self.rate_selected)
         self.inspector.marked.connect(self.mark_selected)
         self.inspector.noteEdited.connect(self.save_note)
@@ -345,11 +396,16 @@ class MainWindow(QMainWindow):
         export_menu = QMenu(self.export_button)
         export_menu.addAction(tr("导出选择清单（CSV／JSON）…"), self.export_results)
         export_menu.addAction(tr("导出评分副本（RAW＋XMP／JPEG）…"), self.export_ratings)
+        export_menu.addAction(tr("导出 HEIC 副本…"), self.export_heic)
+        if sys.platform == "win32":  # IEDT drives the Windows version of Sony's Edit
+            export_menu.addAction(tr("用索尼 Edit 显影 RAW…"), self.export_iedt)
+        export_menu.addSeparator()
+        export_menu.addAction(tr("转换其他照片为 HEIC…"), lambda: self.open_converter())
         self.export_button.setMenu(export_menu)
         row.addWidget(self.export_button)
         row.addSpacing(6)
-        self.compare_button = button(tr("对比"), "compare", accent=True, tip=tr("并排对比所选的 1–4 张照片（空格／回车）"))
-        self.compare_button.clicked.connect(self.compare_selected)
+        self.compare_button = button(tr("对比所选"), "compare", accent=True)
+        self.compare_button.clicked.connect(self.main_action)
         self.compare_button.setEnabled(False)
         row.addWidget(self.compare_button)
         row.addSpacing(6)
@@ -428,10 +484,13 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        header = QWidget()
-        row = QHBoxLayout(header)
-        row.setContentsMargins(20, 14, 16, 6)
+        header = AdaptiveBar(self._arrange_header)
+        self._header_lines = QVBoxLayout(header)
+        self._header_lines.setContentsMargins(20, 14, 16, 6)
+        self._header_lines.setSpacing(4)
+        self._header_row = row = QHBoxLayout()
         row.setSpacing(8)
+        self._header_lines.addLayout(row)
         titles = QVBoxLayout()
         titles.setSpacing(0)
         self.heading = label(tr("所有照片"), "title")
@@ -466,7 +525,7 @@ class MainWindow(QMainWindow):
         self.sort_box = PopUpButton()
         for key, text in SORTS.items():
             self.sort_box.addItem(say(text), key)
-        self.sort_box.setToolTip(tr("排序；相似组始终按首图的拍摄时间排列，组内默认按与首图的差异排列"))
+        self.sort_box.setToolTip(tr("排序；相似组始终按最早一张的拍摄时间排列，组内默认按与比较基准的差异排列"))
         self.sort_box.currentIndexChanged.connect(self._filters_changed)
         row.addWidget(self.sort_box)
         self.filter_toggle = tool_button("filter", tr("显示或隐藏筛选条件"), checkable=True)
@@ -505,7 +564,14 @@ class MainWindow(QMainWindow):
                 self.composition_filter.count() - 1, say(COMPOSITION_EXPLAIN[key]), Qt.ItemDataRole.ToolTipRole
             )
         self.composition_filter.setToolTip(tr("按构图类型筛选。只描述画面怎样安排，不评价好坏；需扫描后才有结果。"))
-        self.filter_boxes = (self.rating_filter, self.tag_filter, self.replacement_filter, self.composition_filter)
+        self.progress_filter = PopUpButton()
+        self.progress_filter.addItem(tr("不限进度"), "")
+        self.progress_filter.addItem(tr("未完成的相似组"), "open")
+        self.progress_filter.addItem(tr("待复核的相似组"), "review")
+        self.progress_filter.addItem(tr("已完成的相似组"), "done")
+        self.progress_filter.setToolTip(tr("按相似组的挑选进度筛选。还有未标记照片的组为未完成。"))
+        self.filter_boxes = (self.progress_filter, self.rating_filter, self.tag_filter, self.replacement_filter,
+                             self.composition_filter)
         for box in self.filter_boxes:
             # Long entries stay readable in the list without stretching the bar.
             box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -542,8 +608,15 @@ class MainWindow(QMainWindow):
         def run(handler, sequence):
             # The menu bar stays live while the workbench or a crop window is in front. Keys
             # meant for that window must not rate or mark photos in the library behind it.
-            modal = QApplication.activeModalWidget()
-            if modal is None:
+            modal, front = QApplication.activeModalWidget(), QApplication.activeWindow()
+            if modal is None and front is not None and front is self.converter:
+                if sequence == "Ctrl+W":
+                    front.close()
+                elif sequence in front.commands:
+                    front.commands[sequence]()
+                elif sequence in (None, "Ctrl+,", "Ctrl+M", "Ctrl+?"):
+                    handler()
+            elif modal is None:
                 handler()
             elif sequence == "Ctrl+W":
                 modal.close()
@@ -573,7 +646,9 @@ class MainWindow(QMainWindow):
         exports = [
             item(file, tr("导出选择清单（CSV／JSON）…"), self.export_results),
             item(file, tr("导出评分副本（RAW＋XMP／JPEG）…"), self.export_ratings),
+            item(file, tr("导出 HEIC 副本…"), self.export_heic),
         ]
+        item(file, tr("转换其他照片为 HEIC…"), lambda: self.open_converter())
         file.addSeparator()
         item(file, tr("在访达中显示数据目录"), self.open_data_directory)
         file.addSeparator()
@@ -588,7 +663,9 @@ class MainWindow(QMainWindow):
         item(edit, tr("搜索"), self.focus_search, "Ctrl+F")
 
         photo = bar.addMenu(tr("照片"))
-        chosen = [item(photo, tr("对比所选"), self.compare_selected, "Ctrl+Return")]
+        picking = item(photo, tr("开始或继续选片"), self.start_culling)
+        available(photo, [picking], lambda: self._unfinished_groups() and not self.busy)
+        chosen = [item(photo, tr("对比所选"), self.main_action, "Ctrl+Return")]
         photo.addSeparator()
         for text, mark in ((tr("保留  1"), "keep"), (tr("待检查  2"), "review"), (tr("忽略  3"), "ignore"), (tr("清除标记  0"), "")):
             chosen.append(item(photo, text, lambda m=mark: self.mark_selected(m)))
@@ -659,7 +736,7 @@ class MainWindow(QMainWindow):
         add("Ctrl+O", self.choose_folder)
         add("Ctrl+R", self.start_scan)
         add("Ctrl+F", self.focus_search)
-        add("Ctrl+Return", self.compare_selected)
+        add("Ctrl+Return", self.main_action)
         add("Alt+Right", lambda: self.navigate(1))
         add("Alt+Left", lambda: self.navigate(-1))
         add("Ctrl+Z", self.undo)
@@ -702,17 +779,20 @@ class MainWindow(QMainWindow):
         root = self.store.get_setting("last_root")
         if root and Path(root).is_dir():
             self.set_root(Path(root))
-            records = [r for r in self.store.records(self.root) if Path(r["primary"]).is_file()]
-            self.library.set_groups(self.store.get_setting(f"groups:{self.root}", []))
-            self.library.set_records(records)
-            self.refresh()
-            if records:
-                self.notify(tr("已恢复上次结果与标记；点击“扫描”可检查新增和变化的照片。"))
-            waiting = [r for r in records if r.get("deferred")]
-            if waiting:
-                self.start_background(waiting)
+            self._load_saved()
         else:
             self.refresh()
+
+    def _load_saved(self):
+        """Show what the last scan of this folder found."""
+        records = [r for r in self.store.records(self.root) if Path(r["primary"]).is_file()]
+        self.library.set_groups(self.store.get_setting(f"groups:{self.root}", []))
+        self.library.set_records(records)
+        gc.freeze()  # see records_ready
+        self.refresh()
+        if records:
+            self.notify(tr("已恢复上次结果与标记；点击“扫描”可检查新增和变化的照片。"))
+        self.start_background()
 
     def set_mode(self, mode: str):
         for action in self.mode_group.actions():
@@ -739,11 +819,21 @@ class MainWindow(QMainWindow):
         if MACOS:
             self.setWindowFilePath(str(self.root))  # folder icon and path menu in the title bar
         self.store.set_setting("last_root", str(self.root))
+        picking = self.store.get_setting(f"picking:{self.root}", {})
+        self._provisional = set(picking.get("provisional", []))
+        self._last_picked = picking.get("last", "")
         self.scan_button.setEnabled(not self.busy)
 
     def persist_groups(self):
         if self.root:
             self.store.set_setting(f"groups:{self.root}", self.library.groups)
+
+    def _persist_picking(self):
+        """Marks are saved one by one; this is what else is needed to continue another day."""
+        if self.root:
+            self.store.set_setting(
+                f"picking:{self.root}", {"provisional": sorted(self._provisional), "last": self._last_picked}
+            )
 
     # ----- folders & scanning -----------------------------------------------------------------
     def choose_folder(self):
@@ -764,7 +854,8 @@ class MainWindow(QMainWindow):
         self.library.set_groups([])
         self.show_library()
         self.refresh()
-        self.start_scan()
+        if not self.start_scan():
+            self._load_saved()
 
     def open_external_folder(self, folder: Path):
         """A folder dropped on the Dock icon or opened from Finder."""
@@ -792,7 +883,7 @@ class MainWindow(QMainWindow):
         job.signals.failed.connect(self.job_error, Qt.ConnectionType.QueuedConnection)
         if progress:
             job.signals.progress.connect(self.on_progress, Qt.ConnectionType.QueuedConnection)
-            job.signals.item.connect(self.record_ready, Qt.ConnectionType.QueuedConnection)
+            job.signals.items.connect(self.records_ready, Qt.ConnectionType.QueuedConnection)
         job.signals.finished.connect(lambda j=job: self.job_finished(j), Qt.ConnectionType.QueuedConnection)
         self.pool.start(job)
 
@@ -824,19 +915,52 @@ class MainWindow(QMainWindow):
         self.scan_status.setText(text)
         self.progress.setVisible(busy)
         self.subject_action.setEnabled(self.models_present and not busy and bool(self.records))
+        if not self.comparing:
+            self._sync_main_action(len(self.gallery.selected_ids()))
+            self.inspector.show_overview(self._overview, busy)
 
     def stop(self):
         self.cancel.set()
         self.cancel_button.setEnabled(False)
         self.notify(tr("正在停止；当前照片处理完后停止，已完成的结果会保留。"))
 
-    def start_scan(self):
+    def _confirm_rescan(
+        self, total: int, known: list[dict], mode: str, sensitivity: float
+    ) -> tuple[bool, bool]:
+        """Ask first if most known photos have to be analysed again, as after an update.
+        ``known`` may be a sample of the ``total`` photos.
+        Returns whether to scan, and whether every photo is analysed (to time the scan)."""
+        fresh, partial = rescan_share(self.store, self.root, known, mode, sensitivity)
+        count = round((fresh + partial) * total)
+        everything = not known or fresh > 0.95
+        if count < RESCAN_NOTICE or fresh + partial < 0.5:
+            return True, everything
+        before = self.store.get_setting(f"scan_options:{self.root}")
+        changed = before is not None and before != [mode, sensitivity]
+        text = tr("扫描模式或质量提示灵敏度已更改。") if changed else tr("分析方法已更新，或照片文件有变化。")
+        text += tr("标记、星级、备注、标签和主体修正都会保留，原图不变。可以随时停止，已完成的结果会保留。")
+        pace = self.store.get_setting(f"scan_pace:{mode}")
+        if pace:
+            minutes = max(1, round(count * pace / 60))
+            text += "\n" + tr("按上次的速度，约需 {0} 分钟。", minutes)
+        return confirm(self, tr("需要重新分析约 {0} 张照片", count), text, tr("开始分析"), tr("稍后")), everything
+
+    def start_scan(self, *, ask: bool = True) -> bool:
         if self.busy or not self.root:
-            return
-        self.stop_background()
+            return False
         recognize = self.auto_subject.isChecked()
         root, mode, recursive = self.root, self.mode_value, self.recursive.isChecked()
         sensitivity = self.sensitivity_value
+        agreed, everything = True, False
+        if ask:
+            total, known = (len(self.records), self.records) if self.records else self.store.sample(root, 60)
+            agreed, everything = self._confirm_rescan(total, known, mode, sensitivity)
+        if not agreed:
+            self.notify(tr("未重新扫描，仍显示上次的结果。"))
+            return False
+        self.stop_background()
+        self.store.set_setting(f"scan_options:{root}", [mode, sensitivity])
+        self._scan_timing = (mode, time.monotonic()) if everything else None
         self.store.set_setting("mode", mode)
         self.store.set_setting("recursive", recursive)
         self.store.set_setting("sensitivity", sensitivity)
@@ -852,12 +976,13 @@ class MainWindow(QMainWindow):
         self.set_busy(True, tr("正在查找照片…"))
         self._submit(
             lambda signals: scan(
-                root, self.store.directory, mode, recursive, self.cancel, signals.progress.emit, signals.item.emit,
-                sensitivity, recognize=recognize, defer=True,
+                root, self.store.directory, mode, recursive, self.cancel, signals.progress.emit, signals.items.emit,
+                sensitivity, recognize, defer=True,
             ),
             self.scan_done,
             True,
         )
+        return True
 
     def on_progress(self, current: int, total: int, text: str):
         self.progress.setRange(0, total if total else 0)
@@ -866,16 +991,30 @@ class MainWindow(QMainWindow):
         if text:
             self.notify(f"{current} / {total if total else '…'}　{say(text)}")
 
-    def record_ready(self, record):
-        self.library.add_record(record)
+    def records_ready(self, records):
+        for record in records:
+            self.library.add_record(record)
+        gc.freeze()  # records hold no reference cycles; searching thousands of them stops the window
         if not self._stream_timer.isActive():
             self._stream_timer.start()
 
+    def _show_arrived(self):
+        """Show the photos a scan has finished. In a large library, or with a filter that needs
+        every photo, an update takes longer: then they are fewer, so the window stays responsive."""
+        started = time.perf_counter()
+        self.refresh_gallery()
+        self._stream_timer.setInterval(max(STREAM_INTERVAL, int((time.perf_counter() - started) * 10_000)))
+
     def scan_done(self, result):
         records, errors, cancelled = result
+        if self._scan_timing and not cancelled and len(records) >= 20:
+            mode, started = self._scan_timing
+            self.store.set_setting(f"scan_pace:{mode}", (time.monotonic() - started) / len(records))
         self.errors.extend(errors)
         self._update_errors()
-        self.library.set_records(records)
+        shown = self.library.records
+        if len(shown) != len(records) or any(a is not b for a, b in zip(shown, records)):
+            self.library.set_records(records)
         self.set_busy(False)
         self.refresh()
         if not cancelled and not self.closing:
@@ -886,31 +1025,31 @@ class MainWindow(QMainWindow):
                 self.notify(tr("扫描完成，已保留手动分组。新增照片可手动合并或调整容差重新分组。"))
             else:
                 self.regroup()
-            self.start_background(self.records)  # grouping does not depend on it
+            self.start_background()  # grouping does not depend on it
         else:
             self.notify(tr("扫描已停止，保留 {0} 张已完成结果。", len(records)))
 
     # ----- background analysis ------------------------------------------------------------------
-    def start_background(self, records: list[dict]):
+    def start_background(self):
         """Add subjects, faces, composition and AF sharpness while photos are being reviewed."""
         self.stop_background()
-        records = [dict(record) for record in records if not record.get("error")]
-        if self.closing or not records:
+        if self.closing or not self.root or not any(record.get("deferred") for record in self.records):
             return
-        directory, mode, recognize = self.store.directory, self.mode_value, self.auto_subject.isChecked()
+        root, directory = self.root, self.store.directory
+        mode, recognize = self.mode_value, self.auto_subject.isChecked()
         cancel = self.background_cancel = threading.Event()
 
         def work(signals):
             return complete(
-                directory, records, mode, cancel, lambda current, total: signals.progress.emit(current, total, ""),
-                lambda identity, fields: signals.item.emit((identity, fields)), recognize=recognize,
+                root, directory, mode, cancel, lambda current, total: signals.progress.emit(current, total, ""),
+                signals.items.emit, recognize,
             )
 
         job = Job(work)
         self.background = job
         self.jobs.add(job)
         queued = Qt.ConnectionType.QueuedConnection
-        job.signals.item.connect(self._late_ready, queued)
+        job.signals.items.connect(self._late_ready, queued)
         job.signals.progress.connect(lambda current, total, _, j=job: self._background_progress(j, current, total), queued)
         job.signals.result.connect(lambda result, j=job: self._background_done(j, *result), queued)
         job.signals.failed.connect(lambda message, j=job: self._background_done(j, [message], self.background_left), queued)
@@ -928,7 +1067,7 @@ class MainWindow(QMainWindow):
             self.background_cancel.set()
             self.background_button.setEnabled(False)
         else:
-            self.start_background(self.records)
+            self.start_background()
 
     def _background_progress(self, job, current: int, total: int):
         if job is self.background and total:
@@ -952,9 +1091,9 @@ class MainWindow(QMainWindow):
         self.background_button.setText(tr("继续后台分析（剩 {0} 张）", left))
         self.background_button.setToolTip(tr("主体、人脸和构图还没有分析完。点按可继续。"))
 
-    def _late_ready(self, value):
-        identity, fields = value
-        self._late[identity] = fields
+    def _late_ready(self, values):
+        for identity, fields in values:
+            self._late[identity] = {**self._late.get(identity, {}), **fields}
         if not self._late_timer.isActive():
             self._late_timer.start()
 
@@ -1083,7 +1222,7 @@ class MainWindow(QMainWindow):
         state = tr("主体识别已停止，已完成结果已保存") if result["cancelled"] else tr("主体识别完成")
         self.notify(tr("{0} · 更新 {1} 张 · 跳过 {2} 张 · 待确认 {3} 张", state, len(result['subjects']), result['skipped'], pending))
         if not result["cancelled"]:
-            self.start_background([record for record in self.records if record.get("deferred")])
+            self.start_background()
 
     # ----- grouping ---------------------------------------------------------------------------
     def regroup(self):
@@ -1095,10 +1234,23 @@ class MainWindow(QMainWindow):
         self.store.set_setting("threshold", threshold)
         items = [r for r in self.records if not r.get("error")]
 
+        def cancelled():
+            time.sleep(0)  # hand over the interpreter lock, so the window need not wait for it
+            return self.cancel.is_set()
+
+        reported = 0.0
+
+        def progress(signals, current, total):
+            nonlocal reported
+            now = time.monotonic()
+            if now - reported > 0.05 or current == total:
+                reported = now
+                signals.progress.emit(current, total, "")
+
         def work(signals):
             return group_similar(
-                items, threshold=threshold, cancelled=self.cancel.is_set,
-                progress=lambda current, total: signals.progress.emit(current, total, ""),
+                items, threshold=threshold, cancelled=cancelled,
+                progress=lambda current, total: progress(signals, current, total),
                 feature=self.library.feature, vector=self.library.vector,
             )
 
@@ -1183,6 +1335,7 @@ class MainWindow(QMainWindow):
         self.replacement_filter.setEnabled(self.filters.tag != "clean")
         self.filters.replacement = self.replacement_filter.currentData()
         self.filters.composition = self.composition_filter.currentData()
+        self.filters.progress = self.progress_filter.currentData()
         self.filters.sort = self.sort_box.currentData()
         self.filters.min_rating = self.rating_filter.currentData()
         self._sync_filter_toggle()
@@ -1190,7 +1343,7 @@ class MainWindow(QMainWindow):
 
     def _filtering(self) -> bool:
         f = self.filters
-        return bool(f.min_rating or f.tag or f.replacement or f.composition)
+        return bool(f.min_rating or f.tag or f.replacement or f.composition or f.progress)
 
     def _toggle_filters(self, shown: bool):
         self.filter_bar.setVisible(shown)
@@ -1218,7 +1371,7 @@ class MainWindow(QMainWindow):
         self.store.set_setting("tile_width", value)
 
     def refresh(self):
-        self.sidebar.set_counts(self.library.counts(), self.library.person_actions())
+        self._sync_counts()
         if self.sidebar.current() != self.view:
             self.view = self.sidebar.current()
         self.refresh_gallery()
@@ -1228,7 +1381,7 @@ class MainWindow(QMainWindow):
         if self._stream_timer.isActive():
             self._stream_timer.stop()
         if self.busy:
-            self.sidebar.set_counts(self.library.counts(), self.library.person_actions())
+            self._sync_counts(appended=True)
         sections = self.library.sections(self.view, self.filters)
         grouped_view = self.view == "similar" or self.view == "subjects" or self.view.startswith("subject:")
         self.gallery.set_sections(sections, show_headers=grouped_view)
@@ -1237,6 +1390,8 @@ class MainWindow(QMainWindow):
         self.heading.setText(title)
         if self.view == "similar":
             subtitle = tr("{0} 组 · {1} 张", len(sections), visible)
+            if self._overview.get("started"):
+                subtitle += tr(" · 未完成 {0} 组", self._overview["open"])
         else:
             subtitle = tr("{0} 张照片", visible)
         filtered = bool(self.filters.query) or self._filtering()
@@ -1309,11 +1464,40 @@ class MainWindow(QMainWindow):
         alternative = count == 1 and bool(flagged(values[0]))
         self.alternative_button.setEnabled(alternative)
         self.alternative_button.setVisible(alternative)
-        self.compare_button.setEnabled(1 <= count <= MAX_PANELS)
-        self.compare_button.setText(tr("对比 {0} 张", count) if count > 1 else tr("对比"))
-        self.compare_button.setToolTip(
-            tr("并排对比所选的 1–4 张照片（空格／回车）") if count <= MAX_PANELS else tr("最多同时对比 4 张，请减少选择")
-        )
+        self._sync_main_action(count)
+
+    def _sync_main_action(self, count: int):
+        """The toolbar button works on the selected photos; without any it leads into picking."""
+        if count:
+            text, tip = self._compare_text(count), tr("空格或回车也可以打开")
+            if count > MAX_PANELS:
+                tip = tr("每轮并排最多 4 张，依次比较全部所选照片")
+        elif self._unfinished_groups() and not self.busy:
+            text = self._picking_text()
+            tip = keys(tr("从上次停下的相似组开始，逐组挑选（Ctrl+回车）"))
+        else:
+            text, tip = tr("对比所选"), tr("先选择照片")
+        self.compare_button.setText(text)
+        self.compare_button.setToolTip(tip)
+        self.compare_button.setEnabled(bool(count) or (self._unfinished_groups() > 0 and not self.busy))
+
+    @staticmethod
+    def _compare_text(count: int) -> str:
+        if count == 1:
+            return tr("查看此张")
+        return tr("对比所选 {0} 张", count) if count <= MAX_PANELS else tr("分批对比所选 {0} 张", count)
+
+    def _unfinished_groups(self) -> int:
+        return self._overview.get("open", 0)
+
+    def _picking_text(self) -> str:
+        return tr("继续选片") if self._overview.get("started") else tr("开始选片")
+
+    def main_action(self):
+        if self.comparing or self.selected_records() or not self._unfinished_groups():
+            self.compare_selected()
+        else:
+            self.start_culling()
 
     def inspector_roi(self, text: str):
         self.inspector.set_roi_text(text)
@@ -1322,6 +1506,15 @@ class MainWindow(QMainWindow):
         panel = self.compare.active_panel
         if panel is not None:
             self.inspector.show_records([panel.record], panel.record)
+            self._sync_decisions()
+
+    def _compare_members_changed(self):
+        """Photos were added or removed below, or a search opened other photos."""
+        ids = self.compare.ids()
+        if self.compare.context_ids != self._context:
+            self._run, self._compare_section, self._context = Pass([]), None, self.compare.context_ids
+        self._run.include(ids)
+        self._compare_active_changed()
 
     # ----- comparing ------------------------------------------------------------------------
     def open_studio(self):
@@ -1367,32 +1560,154 @@ class MainWindow(QMainWindow):
             current = self.by_id.get(self.gallery.current_id() or "")
             values = [current] if current else []
         if not values:
-            self.notify(keys(tr("先选择 1–4 张照片；按住 Ctrl 可多选，双击可直接打开。")))
+            self.notify(keys(tr("先选择照片；按住 Ctrl 可多选，双击可直接打开。")))
             return
-        if len(values) > MAX_PANELS:
-            alert(self, tr("最多对比四张"), tr("请选取 1–4 张照片进行并排比较。"))
-            return
-        section = self.gallery.section_of(values[0]["id"])
-        same_section = section is not None and all(self.gallery.section_of(r["id"]) is section for r in values)
+        ids = [r["id"] for r in values]
+        section = self.gallery.section_of(ids[0])
+        same_section = section is not None and all(self.gallery.section_of(i) is section for i in ids)
+        in_group = same_section and section.is_group
         if same_section and (section.is_group or self.gallery.show_headers):
             context, title = section.ids, section.title
             self._compare_section = section.key
         else:
-            context, title = self.gallery.order(), view_title(self.view)
+            # Many photos are compared in rounds, so the strip below shows just these.
+            context = ids if len(ids) > MAX_PANELS else self.gallery.order()
+            title = view_title(self.view)
             self._compare_section = section.key if section is not None and section.is_group else None
-        self.open_compare(values, context, title, self.gallery.current_id())
-        if not (same_section and section.is_group):
+        # Within one group the rest of the group follows, so that no photo is forgotten.
+        rest = [i for i in section.ids if i not in ids] if in_group else []
+        run = Pass(ids + rest, group=in_group, origin=ids, hidden=self._hidden(section) if in_group else 0)
+        self.open_compare(values[:MAX_PANELS], context, title, self.gallery.current_id(), run)
+        if not in_group:
             self.compare.review_ids = []
 
+    def _hidden(self, section: Section) -> int:
+        return max(0, len(section.members) - len(section.ids))
+
     def compare_section(self, section: Section):
-        # Two to four photos picked inside the group narrow the comparison; a single click does not.
+        """Pick from a whole group, continuing where it was left. A single photo selected in it
+        comes first; a larger selection is what the toolbar button compares."""
         selected = [i for i in self.gallery.selected_ids() if i in section.ids]
-        ids = selected if 2 <= len(selected) <= MAX_PANELS else section.ids[:MAX_PANELS]
+        start = selected[0] if len(selected) == 1 else None
+        ids, candidate = first_round(section.ids, self.lookup, self._provisional, start)
         self._compare_section = section.key
         self.gallery.select(ids, notify=False)
-        self.open_compare([self.by_id[i] for i in ids], section.ids, section.title)
+        run = Pass(list(section.ids), group=True, hidden=self._hidden(section), candidate=candidate)
+        self.open_compare([self.by_id[i] for i in ids], section.ids, section.title, candidate, run)
 
-    def open_compare(self, records: list[dict], context: list[str], title: str, active: str | None = None):
+    def start_culling(self):
+        """Open the group worked on last, or the next one with unmarked photos."""
+        if self.busy or not self._unfinished_groups():
+            return
+        if not any(s.is_group for s in self.gallery.sections):
+            self.sidebar.select("similar")
+        self.gallery.select([], notify=False)
+        groups = [s for s in self.gallery.sections if s.is_group]
+        last = next((n for n, s in enumerate(groups) if self._last_picked in s.ids), 0)
+        section = next((s for s in groups[last:] + groups[:last] if waiting(s.ids, self.lookup)), None)
+        if section is None:
+            self.notify(tr("当前视图或筛选中没有未完成的相似组。请清除筛选，或在边栏打开“相似组”。"))
+            self.selection_changed()
+            return
+        self.compare_section(section)
+
+    def _next_unfinished(self) -> Section | None:
+        """The next group with unmarked photos after the current one, starting over at the end."""
+        groups = [s for s in self.gallery.sections if s.is_group]
+        here = next((n for n, s in enumerate(groups) if s.key == self._compare_section), -1)
+        others = groups[here + 1:] + groups[:max(here, 0)]
+        return next((s for s in others if waiting(s.ids, self.lookup)), None)
+
+    def skip_group(self):
+        section = self._next_unfinished()
+        if section is not None:
+            self.gallery.select([], notify=False)
+            self.compare_section(section)
+
+    def advance(self):
+        """The next step after a decision: more of this group, another group, or the result."""
+        run, showing = self._run, self.compare.ids()
+        ids, candidate = next_round(run, self.lookup, showing, self._provisional)
+        if ids:
+            run = run.copy()
+            run.winner, run.candidate, run.protected = None, candidate, []
+            self.open_compare([self.by_id[i] for i in ids], self.compare.context_ids, self.compare.context_title,
+                              candidate, run)
+        elif waiting(run.scope, self.lookup):
+            self.notify(tr("本轮还有未标记的照片。"))
+        elif run.group and self._next_unfinished() is not None:
+            self.skip_group()
+        else:
+            self.show_library()
+            self.gallery.select(run.origin)
+            if run.group:
+                self._announce_result()
+
+    def _announce_result(self):
+        o = self._overview
+        if o["open"]:
+            self.notify(tr("当前列表中的相似组已挑选完，照片库中还有 {0} 组未完成。", o["open"]))
+        else:
+            self.notify(tr("相似组已挑选完：保留 {0} 张，待检查 {1} 张，忽略 {2} 张。原图未改动。",
+                           o["keep"], o["review"], o["ignore"]))
+
+    def _arrange_header(self, width: int):
+        """The grouping slider takes a second line where it would cover the title."""
+        below = width < 780
+        if below == (self._header_lines.indexOf(self.group_controls) >= 0):
+            return
+        (self._header_row if below else self._header_lines).removeWidget(self.group_controls)
+        if below:
+            self._header_lines.addWidget(self.group_controls, 0, Qt.AlignmentFlag.AlignLeft)
+        else:
+            self._header_row.insertWidget(self._header_row.indexOf(self.sort_box), self.group_controls)
+
+    def _sync_decisions(self):
+        """Say what the next click will do before it is made, and what is left afterwards."""
+        panel, run = self.compare.active_panel, self._run
+        if panel is None:
+            return
+        identity, showing = panel.record["id"], self.compare.ids()
+        choice = decide(identity, showing, self.lookup, self._provisional)
+        done = self.library.tally(run.scope)
+        scope = tr("本组") if run.group else tr("所选")
+        progress = tr("{0} {1} 张 · 已保留 {2} · 已忽略 {3} · 未标记 {4}", scope, done.total, done.keep, done.ignore,
+                      done.unmarked)
+        if done.review:
+            progress += tr(" · 待检查 {0}", done.review)
+        if len(showing) == 1:
+            keep, effect = tr("保留"), tr("只改变这一张")
+        elif not choice.ignore:
+            keep, effect = tr("保留"), tr("其他照片已由你标记，保持不变")
+        else:
+            keep = tr("本轮只留这张")
+            effect = tr("点“{0}”：第 {1} 张标为保留，本轮另 {2} 张标为忽略", keep, showing.index(identity) + 1,
+                        len(choice.ignore))
+            if choice.protected:
+                effect += tr("；{0} 张已有你的标记，不变", len(choice.protected))
+        if run.hidden:
+            effect += tr("；另有 {0} 张被筛选隐藏，不受影响", run.hidden)
+        settled = all(p.record.get("mark") for p in self.compare.panels)
+        step = "advance" if settled and (run.winner is None or panel.record.get("mark") == "keep") else "keep"
+        more = waiting(run.scope, self.lookup, showing)
+        if done.unmarked:
+            advance, can_advance = tr("继续本组") if run.group else tr("继续所选"), bool(more)
+            if more:
+                advance += tr("（剩 {0} 张）", len(more))
+        elif run.group:
+            advance, can_advance = tr("下一组") if self._next_unfinished() else tr("返回选片结果"), True
+        else:
+            advance, can_advance = tr("返回照片库"), True
+        note = tr("本轮已决定，按回车：{0}。要改选，点另一张再决定。", advance) if step == "advance" and can_advance else ""
+        protected = [i for i in run.protected if self.by_id.get(i, {}).get("mark") in ("keep", "review")]
+        self.compare.show_decisions(
+            progress, effect, keep=keep, advance=advance, can_advance=can_advance, step=step,
+            can_skip=run.group and done.unmarked > 0 and self._next_unfinished() is not None,
+            can_undo=bool(self._undo), protected=len(protected), note=note,
+        )
+
+    def open_compare(self, records: list[dict], context: list[str], title: str, active: str | None = None,
+                     run: Pass | None = None):
         if not self.comparing:
             self._sidebar_before_compare = self.sidebar_toggle.isChecked()
             if self.width() < 1500:
@@ -1403,7 +1718,14 @@ class MainWindow(QMainWindow):
             tr("在对比视图中按住 Shift 拖动框选主体，比较各照片同一相对位置的细节。结果仅供本次检查。"))
         self.pages.setCurrentWidget(self.compare)
         self.compare.review_ids = list(context)
-        self.compare.open(records, context, title, active, has_groups)
+        self._run = run or Pass(list(context))
+        self._run.include([r["id"] for r in records])
+        if self._run.group:
+            self._last_picked = records[0]["id"]
+            self._persist_picking()
+        kept = self._run.candidate if self._run.candidate in self._provisional else None
+        self.compare.open(records, context, title, active, has_groups, kept)
+        self._context = self.compare.context_ids
         self.compare.setFocus()
 
     def step_group(self, step: int):
@@ -1414,8 +1736,11 @@ class MainWindow(QMainWindow):
         index = keys.index(self._compare_section) if self._compare_section in keys else (-1 if step > 0 else 0)
         target = index + step
         if not 0 <= target < len(groups):
-            self.notify(tr("已经是最后一组。") if step > 0 else tr("已经是第一组。"))
+            message = tr("已经是最后一组。") if step > 0 else tr("已经是第一组。")
+            left = sum(bool(waiting(s.ids, self.lookup)) for s in groups)
+            self.notify(message + (tr("还有 {0} 组未完成。", left) if left else ""))
             return
+        self.gallery.select([], notify=False)
         self.compare_section(groups[target])
 
     def activate_panel(self, panel):
@@ -1442,17 +1767,29 @@ class MainWindow(QMainWindow):
 
     # ----- annotations ----------------------------------------------------------------------
     def _remember(self, kind: str, records: list[dict]):
-        field = {"mark": "mark", "rating": "rating"}[kind]
-        self._undo.append((kind, [(r["id"], r.get(field, "" if kind == "mark" else 0)) for r in records]))
+        view = None
+        if self.comparing and self.compare.active_panel is not None:
+            page = self.compare
+            view = Round(page.ids(), page.active_panel.record["id"], list(page.context_ids), page.context_title,
+                         self._compare_section, list(page.review_ids), self._run.copy())
+        ids = {r["id"] for r in records}
+        self._undo.append(Step(kind, [(r["id"], r.get(kind, "" if kind == "mark" else 0)) for r in records],
+                               self._provisional & ids, view))
         del self._undo[:-50]
 
     def _after_annotation(self):
-        self.sidebar.set_counts(self.library.counts(), self.library.person_actions())
+        self._sync_counts()
         if self.comparing:
             self.compare.refresh_badges()
             self._compare_active_changed()
         else:
             self.refresh_gallery()
+
+    def _sync_counts(self, appended: bool = False):
+        counts = self.library.counts(appended)
+        self.sidebar.set_counts(counts, self.library.person_actions(counts))
+        self._overview = {**self.library.progress(), **{k: counts[k] for k in ("keep", "review", "ignore", "flagged")}}
+        self.inspector.show_overview(self._overview, self.busy)
 
     def mark_selected(self, mark: str, records: list[dict] | None = None, message: str | None = None):
         values = records if records is not None else self._targets()
@@ -1462,26 +1799,53 @@ class MainWindow(QMainWindow):
         self._remember("mark", values)
         for record in values:
             record["mark"] = mark
+            self._provisional.discard(record["id"])  # set by hand from now on
+            if self._run.winner == record["id"] and mark != "keep":
+                self._run.winner = None
         self.store.annotate_many((r["id"], mark, r.get("note", ""), r.get("dismissed", [])) for r in values)
+        self._persist_picking()
         self._after_annotation()
         self.notify(message or tr("已将 {0} 张照片标记为：{1}。{2} 撤销 · 原图未改动。", len(values), say(MARKS[mark]), keys('Ctrl+Z')))
 
     def keep_only_active(self):
+        """Keep the current photo and ignore the others on screen. Photos not shown yet are never
+        touched, and photos marked by hand keep their mark."""
         panel = self.compare.active_panel
         if panel is None:
             return
-        others = [p.record for p in self.compare.panels if p is not panel]
-        self._remember("mark", [panel.record, *others])
-        undo_entry = self._undo.pop()
-        panel.record["mark"] = "keep"
-        for record in others:
-            record["mark"] = "ignore"
-        everything = [panel.record, *others]
-        self.store.annotate_many((r["id"], r["mark"], r.get("note", ""), r.get("dismissed", [])) for r in everything)
-        self._undo.append(undo_entry)
+        record, run = panel.record, self._run
+        choice = decide(record["id"], self.compare.ids(), self.lookup, self._provisional)
+        by_hand = record.get("mark") == "keep" and record["id"] not in self._provisional
+        self._set_marks({record["id"]: "keep", **dict.fromkeys(choice.ignore, "ignore")})
+        self._provisional.difference_update(choice.ignore)
+        if not by_hand:
+            self._provisional.add(record["id"])
+        run.winner, run.protected = record["id"], choice.protected
+        self._persist_picking()
         self._after_annotation()
-        tail = tr("按 PageDown 查看下一组。") if self.compare.has_groups else ""
-        self.notify(tr("已保留 {0}，其余 {1} 张标为忽略。{2} 撤销。{3}", Path(panel.record['primary']).name, len(others), keys('Ctrl+Z'), tail))
+        text = tr("已保留 {0}", Path(record["primary"]).name)
+        if choice.ignore:
+            text += tr("，本轮另 {0} 张标为忽略", len(choice.ignore))
+        left = self.library.tally(run.scope).unmarked
+        text += tr("，还有 {0} 张未标记。", left) if left else tr("，已全部看完。")
+        self.notify(text + tr("{0} 撤销，回车继续。", keys("Ctrl+Z")))
+
+    def ignore_protected(self):
+        """Asked for explicitly: photos marked by hand give way to this round's choice as well."""
+        ids = [i for i in self._run.protected if i in self.by_id]
+        if ids:
+            self._set_marks(dict.fromkeys(ids, "ignore"))
+            self._run.protected = []
+            self._persist_picking()
+            self._after_annotation()
+            self.notify(tr("已将 {0} 张照片标记为：{1}。{2} 撤销 · 原图未改动。", len(ids), say(MARKS["ignore"]), keys("Ctrl+Z")))
+
+    def _set_marks(self, marks: dict[str, str]):
+        records = [self.by_id[i] for i in marks]
+        self._remember("mark", records)
+        for record in records:
+            record["mark"] = marks[record["id"]]
+        self.store.annotate_many((r["id"], r["mark"], r.get("note", ""), r.get("dismissed", [])) for r in records)
 
     def rate_selected(self, rating: int, records=None):
         values = records if records is not None else self._targets()
@@ -1495,9 +1859,14 @@ class MainWindow(QMainWindow):
         self.notify(tr("已为 {0} 张照片设置 {1} 星。{2} 撤销 · 原图未改动。", len(values), rating, keys('Ctrl+Z')))
 
     def undo(self):
-        if not self._undo or isinstance(QApplication.focusWidget(), (QLineEdit, QPlainTextEdit)):
+        if not isinstance(QApplication.focusWidget(), (QLineEdit, QPlainTextEdit)):
+            self.undo_last()
+
+    def undo_last(self):
+        if not self._undo:
             return
-        kind, values = self._undo.pop()
+        step = self._undo.pop()
+        kind, values = step.kind, step.values
         for identity, previous in values:
             record = self.by_id.get(identity)
             if record is None:
@@ -1508,8 +1877,26 @@ class MainWindow(QMainWindow):
             else:
                 record["rating"] = previous
                 self.store.rate(identity, previous)
+        if kind == "mark":
+            self._provisional = (self._provisional - {i for i, _ in values}) | step.provisional
+            self._persist_picking()
+        if self.comparing and step.view is not None:
+            self._return_to(step.view)
         self._after_annotation()
         self.notify(tr("已撤销对 {0} 张照片的{1}更改。", len(values), tr('标记') if kind == 'mark' else tr('评分')))
+
+    def _return_to(self, view: Round):
+        """Show the round a change was made in, as undoing it out of sight would go unnoticed."""
+        page, ids = self.compare, [i for i in view.ids if i in self.by_id]
+        if not ids:
+            return
+        if ids != page.ids() or view.context != page.context_ids:
+            self._compare_section = view.section
+            self.open_compare([self.by_id[i] for i in ids], view.context, view.title, view.active, view.run.copy())
+            page.review_ids = list(view.review_ids)
+        else:
+            self._run = view.run.copy()
+            page.activate_panel(next((p for p in page.panels if p.record["id"] == view.active), page.active_panel))
 
     def save_note(self, text: str):
         record = self.inspector.active
@@ -1591,8 +1978,7 @@ class MainWindow(QMainWindow):
             return
         menu = QMenu(self)
         count = len(ids)
-        compare = menu.addAction(tr("对比 {0} 张", count) if count > 1 else tr("对比"), self.compare_selected)
-        compare.setEnabled(count <= MAX_PANELS)
+        menu.addAction(self._compare_text(count), self.compare_selected)
         menu.addSeparator()
         for text, mark in ((tr("保留  1"), "keep"), (tr("待检查  2"), "review"), (tr("忽略  3"), "ignore"), (tr("清除标记  0"), "")):
             menu.addAction(text, lambda m=mark: self.mark_selected(m))
@@ -1609,6 +1995,10 @@ class MainWindow(QMainWindow):
         split = menu.addAction(tr("移出相似组"), self.split_selected)
         split.setEnabled(any(self.library.group_of(i) is not None for i in ids))
         menu.addSeparator()
+        menu.addAction(tr("导出 HEIC 副本…"), self.export_heic).setEnabled(not self.busy)
+        if sys.platform == "win32" and any(iedt.sony_raw(self.by_id[i]) for i in ids):
+            develop = menu.addAction(tr("用索尼 Edit 显影 RAW…"), lambda: self.export_iedt(selected=True))
+            develop.setEnabled(not self.busy)
         reveal = menu.addAction(self._reveal_text(), lambda: self.reveal(self.by_id[ids[0]]))
         reveal.setEnabled(count == 1)
         menu.exec(position)
@@ -1630,8 +2020,19 @@ class MainWindow(QMainWindow):
             self.notify(tr("无法打开文件夹：{0}", exc))
 
     # ----- export ---------------------------------------------------------------------------
+    def _choose_export(self, rated: bool) -> list[dict]:
+        from .export_dialog import ExportDialog
+
+        dialog = ExportDialog(self, rated)
+        records = dialog.records() if dialog.exec() == QDialog.DialogCode.Accepted else []
+        dialog.deleteLater()
+        return records
+
     def export_ratings(self):
         if not self.root or not self.records or self.busy:
+            return
+        chosen = self._choose_export(rated=True)
+        if not chosen:
             return
         parent = QFileDialog.getExistingDirectory(self, tr("选择输出位置：将在其中新建“FrameSift评分副本”目录"))
         if not parent:
@@ -1644,7 +2045,7 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             alert(self, tr("无法导出"), say(str(exc)))
             return
-        records = [dict(r) for r in self.records if not r.get("error")]
+        records = [dict(r) for r in chosen if not r.get("error")]
         self.set_busy(True, tr("正在导出评分副本…"))
         self.cancel_button.setEnabled(False)
         self.progress.setRange(0, 0)
@@ -1661,8 +2062,180 @@ class MainWindow(QMainWindow):
 
         self._submit(lambda _: export_rated_copies(records, root, target), done)
 
+    def export_heic(self):
+        if not self.root or not self.records or self.busy:
+            return
+        try:
+            from .heic import export_heic_copies
+            from .heic_dialog import HeicDialog
+        except ImportError:
+            alert(self, tr("无法导出"), tr("未安装 HEIC 支持。请安装 pillow-heif。"))
+            return
+        dialog = HeicDialog(self)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        records, size = [dict(r) for r in dialog.records()], dialog.size.currentData()
+        dialog.deleteLater()
+        if not accepted:
+            return
+        parent = QFileDialog.getExistingDirectory(self, tr("选择输出位置：将在其中新建“FrameSift HEIC”文件夹"))
+        if not parent:
+            return
+        target = new_folder(Path(parent), "FrameSift HEIC")
+        try:
+            self.store.assert_export_safe(target)
+        except ValueError as exc:
+            alert(self, tr("无法导出"), say(str(exc)))
+            return
+        self.cancel.clear()
+        self.set_busy(True, tr("正在导出 HEIC 副本…"))
+        self.notify(tr("正在导出 HEIC 副本；原图只读…"))
+        root = self.root
+
+        def done(report):
+            self.set_busy(False)
+            count = report["converted"] + report["copied"]
+            title = tr("导出已停止") if report["cancelled"] else tr("HEIC 副本已导出")
+            self.notify(tr("已导出 {0} 张 HEIC 副本：{1}", count, target) if count else tr("没有导出任何照片。"))
+            if self.closing:
+                return
+            lines = [tr("输出：{0}", target) if count else tr("没有导出任何照片。")]
+            if report["converted"]:
+                before, after = (f"{report[key] / 1e6:.1f} MB" for key in ("before", "after"))
+                lines.append(tr("已转换 {0} 张，{1} → {2}", report["converted"], before, after))
+            if report["copied"]:
+                lines.append(tr("已是 HEIC，直接复制 {0} 张", report["copied"]))
+            if report["raw"]:
+                lines.append(tr("只有 RAW，已跳过 {0} 张", len(report["raw"])))
+            if report["failed"]:
+                lines.append(tr("失败 {0} 张", len(report["failed"])))
+                lines += [f"{name}: {say(reason)}" for name, reason in report["failed"][:10]]
+            alert(self, title, "\n".join(lines))
+
+        self._submit(
+            lambda signals: export_heic_copies(
+                records, root, target, size, self.cancel.is_set, signals.progress.emit
+            ),
+            done,
+            True,
+        )
+
+    def export_iedt(self, *, selected: bool = False):
+        """Develop RAW files with Sony's Edit: choose, prepare a plan, show it, and run it if agreed."""
+        if not self.root or not self.records or self.busy:
+            return
+        from .iedt_dialog import IedtDialog
+
+        dialog = IedtDialog(self, selected)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        records = [dict(r) for r in dialog.records()]
+        program, recipe, form = dialog.program, dialog.recipe.currentData(), dialog.form.currentData()
+        settings = f"{dialog.recipe.currentText()} · {'JPEG' if form == 'jpg' else 'TIFF'}"
+        dialog.deleteLater()
+        if not accepted:
+            return
+        parent = QFileDialog.getExistingDirectory(self, tr("选择输出位置：将在其中新建“FrameSift RAW”文件夹"))
+        if not parent:
+            return
+        target, root = new_folder(Path(parent), "FrameSift RAW"), self.root
+        try:
+            self.store.assert_export_safe(target)
+        except ValueError as exc:
+            alert(self, tr("无法导出"), say(str(exc)))
+            return
+        self.cancel.clear()
+
+        def start(text, work, done):
+            def guarded(signals):
+                try:
+                    return work(signals)
+                except iedt.IedtError as error:
+                    return error
+
+            def finished(result):
+                self.set_busy(False)
+                if isinstance(result, iedt.IedtError):
+                    self.notify(tr("没有导出任何照片。"))
+                    if not self.closing:
+                        alert(self, tr("无法显影"), str(result))
+                else:
+                    done(result)
+
+            self.set_busy(True, text)
+            self._submit(guarded, finished, True)
+
+        def prepared(plan):
+            if plan is None or self.closing or self.cancel.is_set():
+                if plan is not None:
+                    iedt.discard(plan)
+                self.notify(tr("没有导出任何照片。"))
+                return
+            lines = [
+                tr("照片：{0} 张 ARW", len(plan.names)), tr("设置：{0}", settings), tr("输出：{0}", target),
+                tr("预计最多占用 {0:.1f} GB，可用 {1:.1f} GB", plan.need / 1e9, plan.free / 1e9),
+            ]
+            if plan.damaged:
+                lines.append(tr("{0} 张 RAW 不完整，会失败", plan.damaged))
+            if plan.failed:
+                lines.append(tr("{0} 张无法读取，已跳过", len(plan.failed)))
+            # This is the approval IEDT asks for: it covers this plan only, and the plan runs once.
+            if not confirm(self, tr("开始用索尼 Edit 显影？"), "\n".join(lines), tr("开始显影"), tr("取消")):
+                iedt.discard(plan)
+                self.notify(tr("没有导出任何照片。"))
+                return
+            self.notify(tr("索尼 Edit 正在后台显影，请不要打开 Edit；原片只读…"))
+            start(tr("正在显影 RAW…"), lambda signals: iedt.develop(plan, self.cancel.is_set, signals.progress.emit), developed)
+
+        def developed(report):
+            count = report["developed"]
+            self.notify(tr("已显影 {0} 张 RAW：{1}", count, target) if count else tr("没有导出任何照片。"))
+            if self.closing:
+                return
+            lines = [tr("输出：{0}", target) if count else tr("没有导出任何照片。")]
+            if count:
+                lines.append(tr("已显影 {0} 张", count))
+            if report["plain"]:
+                lines.append(tr("{0} 张的相机不支持所选外观，已沿用相机设置", report["plain"]))
+            if report["error"]:
+                lines.append(tr("提前停止：{0}", report["error"]))
+            if report["failed"]:
+                lines.append(tr("失败 {0} 张", len(report["failed"])))
+                lines += [f"{name}: {reason}" for name, reason in report["failed"][:10]]
+            stopped = report["cancelled"] or report["error"]
+            title = tr("显影已停止") if stopped else tr("RAW 显影完成") if count else tr("无法显影")
+            alert(self, title, "\n".join(lines))
+
+        self.notify(tr("正在准备显影；原片只读…"))
+        start(
+            tr("正在准备显影…"),
+            lambda signals: iedt.prepare(
+                program, records, root, target, form, recipe, self.cancel.is_set, signals.progress.emit
+            ),
+            prepared,
+        )
+
+    def open_converter(self, paths: list[Path] | None = None):
+        """The window that converts any photos, in the library or not."""
+        if self.converter is None:
+            try:
+                from .heic_window import HeicWindow
+            except ImportError:
+                alert(self, tr("无法转换"), tr("未安装 HEIC 支持。请安装 pillow-heif。"))
+                return
+            self.converter = HeicWindow(self)
+        self.converter.show()
+        self.converter.raise_()
+        self.converter.activateWindow()
+        self.converter.add(paths or [])
+
+    @property
+    def converting(self) -> bool:
+        return self.converter is not None and self.converter.converting
+
     def export_results(self):
         if not self.records:
+            return
+        records = self._choose_export(rated=False)
+        if not records:
             return
         filename, selected_filter = QFileDialog.getSaveFileName(
             self,
@@ -1671,9 +2244,9 @@ class MainWindow(QMainWindow):
             tr("CSV 清单 (*.csv);;JSON 清单 (*.json)"),
         )
         if filename:
-            self.write_report(Path(filename), selected_filter)
+            self.write_report(Path(filename), selected_filter, records)
 
-    def write_report(self, target: Path, selected_filter: str = ""):
+    def write_report(self, target: Path, selected_filter: str = "", records: list[dict] | None = None):
         if not target.suffix:
             target = target.with_suffix(".json" if selected_filter.startswith("JSON") else ".csv")
         try:
@@ -1695,7 +2268,7 @@ class MainWindow(QMainWindow):
                     tr("主体"): say(effective_subject(r)["primary"]),
                     tr("读取错误"): say(r.get("error") or ""),
                 }
-                for r in self.records
+                for r in (self.records if records is None else records)
             ]
             if target.suffix.lower() == ".json":
                 with target.open("x", encoding="utf-8") as stream:
@@ -1803,7 +2376,7 @@ class MainWindow(QMainWindow):
         self.update_button.setVisible(bool(text))
 
     def install_update(self):
-        if self.busy:
+        if self.busy or self.converting:
             alert(self, tr("暂时不能更新"), tr("请等当前任务完成，或先停止扫描。"))
             return
         self.updater.install()
@@ -1835,13 +2408,16 @@ class MainWindow(QMainWindow):
 
     def choose_language(self, choice: str):
         """Store the choice; the window is rebuilt because every label is set when it is built."""
-        if self.busy or choice == self.store.get_setting("language", SYSTEM):
+        if self.busy or self.converting or choice == self.store.get_setting("language", SYSTEM):
             return
         self.store.set_setting("language", choice)
         if resolve(choice) != current():
             self.languageChanged.emit()
 
     def closeEvent(self, event):
+        if self.converter is not None and not self.converter.close():  # still converting, and should go on
+            event.ignore()
+            return
         self._flush_note()
         if self.jobs:
             self.closing = True
@@ -1869,6 +2445,7 @@ def reopen(old: MainWindow) -> MainWindow:
     """
     application = QApplication.instance()
     geometry, view, selected = old.saveGeometry(), old.view, old.gallery.selected_ids()
+    converting = None if old.converter is None else [photo.path for photo in old.converter.photos()]
     quits = application.quitOnLastWindowClosed()
     application.setQuitOnLastWindowClosed(False)
     old.replaced = True
@@ -1881,6 +2458,8 @@ def reopen(old: MainWindow) -> MainWindow:
         window.show()
         window.sidebar.select(view)
         window.gallery.select(selected)
+        if converting is not None:
+            window.open_converter(converting)
     finally:
         application.setQuitOnLastWindowClosed(quits)
     old.deleteLater()

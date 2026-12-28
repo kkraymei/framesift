@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 RAW_EXTENSIONS = frozenset(
@@ -42,8 +43,11 @@ ANALYSIS_VERSION = 5
 MARKS = {"": "未标记", "keep": "保留候选", "review": "待检查", "ignore": "忽略"}
 
 
-def path_id(path: Path) -> str:
-    return hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()
+def path_id(path: Path, folder: Path | None = None) -> str:
+    """``folder`` is the file's folder if already resolved: only links make resolving the file itself
+    lead elsewhere, and those are never listed."""
+    resolved = path.resolve() if folder is None else folder / path.name
+    return hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -52,7 +56,7 @@ class Asset:
     primary: Path
     raw: Path | None = None
 
-    @property
+    @cached_property  # resolving a path asks the disk
     def id(self) -> str:
         return path_id(self.primary)
 

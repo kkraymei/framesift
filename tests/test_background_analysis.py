@@ -6,7 +6,7 @@ import time
 import pytest
 from test_ui import application, drain, make_scene  # noqa: F401  (shared fixture and helpers)
 
-from framesift import composition, scanner
+from framesift import accel, composition, scanner, scanprocess
 from framesift.app import MainWindow
 from framesift.storage import Store
 from framesift.subjects import VERSION
@@ -35,6 +35,7 @@ def recognizer(monkeypatch):
                     "version": VERSION, "note": ""}
 
     monkeypatch.setattr(scanner, "SubjectRecognizer", Recognizer)
+    monkeypatch.setattr(scanner, "background_workers", lambda: 2)  # fewer than the photos, on any machine
     return state
 
 
@@ -151,3 +152,44 @@ def test_closing_does_not_wait_for_the_whole_library(application, photos, tmp_pa
     recognizer.gate.set()
     wait(application, lambda: not window.jobs)
     assert recognizer.calls < 6
+
+
+def test_a_child_process_completes_the_same_way(photos, tmp_path, monkeypatch):
+    whole, _, _ = scanner.scan(photos, tmp_path / "one")
+    scanner.scan(photos, tmp_path / "two", defer=True)
+    monkeypatch.setenv("FRAMESIFT_SCAN_PROCESS", "1")
+    monkeypatch.setattr(scanner, "complete_root", None)  # a fallback to this process would fail
+    late, steps = [], []
+    result = scanprocess.complete(photos, tmp_path / "two", "balanced", threading.Event(),
+                                  lambda *step: steps.append(step), late.extend)
+    assert result == ([], 0) and steps[-1] == (6, 6) and len(late) == 6
+    store = Store(tmp_path / "two")
+    records = {r["id"]: r for r in store.records(photos)}
+    store.close()
+    assert comparable(records.values()) == comparable(whole)
+    assert all(records[i][key] == value for i, fields in late for key, value in fields.items())
+
+
+def test_the_window_uses_a_child_for_both_stages(application, photos, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("FRAMESIFT_SCAN_PROCESS", "1")
+    monkeypatch.setattr(scanner, "scan", None)
+    monkeypatch.setattr(scanner, "complete_root", None)
+    window = MainWindow(Store(tmp_path / "data"))
+    window.show()
+    window.set_root(photos)
+    window.start_scan()
+    drain(application, window)
+    assert not window.errors and len(window.records) == 6
+    assert all(r["subject"]["version"] == VERSION and not r["deferred"] for r in window.records)
+    window.close()
+
+
+@pytest.mark.parametrize("chosen", [True, False])
+def test_the_child_follows_the_acceleration_setting(monkeypatch, chosen):
+    monkeypatch.setattr(accel, "_enabled", chosen)
+    monkeypatch.setenv("FRAMESIFT_SCAN_PROCESS", "1")
+    seen = []
+    monkeypatch.setattr(scanprocess, "_supervise", lambda options, *_: seen.append(options) or ([], [], 0))
+    scanprocess.complete(None, None, "balanced", threading.Event(), None, None)
+    scanprocess.run(None, None, "balanced", True, threading.Event(), None, None)
+    assert [options["accelerate"] for options in seen] == [chosen, chosen]

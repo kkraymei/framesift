@@ -75,7 +75,7 @@ class SettingsDialog(QDialog):
         scanning.add(label(tr("更改扫描选项后，重新扫描才会生效。"), "caption", wrap=True))
         layout.addWidget(scanning)
         # Leaving a running scan's language alone keeps its progress and errors readable.
-        self.language.setEnabled(not main.busy)
+        self.language.setEnabled(not main.busy and not main.converting)
         scanning.setEnabled(not main.busy)
 
         storage = Card(tr("数据"))
@@ -170,10 +170,12 @@ def shortcut_sections() -> list[tuple[str, list[tuple[str, str]]]]:
         (tr("照片库"), [
             (keys("Ctrl+O"), tr("选择照片文件夹")), (keys("Ctrl+R"), tr("扫描")), (keys("Ctrl+F"), tr("搜索")),
             (keys("Ctrl+A"), tr("全选")), (keys("Alt+←／→"), tr("上一张／下一张")), (tr("空格"), tr("对比所选照片")),
+            (keys("Ctrl+") + tr("回车"), tr("开始选片，或对比所选")),
         ]),
         (tr("对比"), [
-            ("←／→", tr("切换当前照片")), ("F", tr("适应窗口")),
-            ("fn ↑／↓" if MACOS else "PageUp／PageDown", tr("上一组／下一组")),
+            ("←／→", tr("切换当前照片")), (tr("回车"), tr("只留这张，再按继续")), ("F／Z", tr("适应窗口／100%")),
+            ("fn ↑／↓" if MACOS else "PageUp／PageDown", tr("上一组／下一组")), ("S", tr("同步缩放与位置")),
+            ("P／A／O／G", tr("峰值／对焦点／描边／构图线")),
             (tr("Shift 拖动"), tr("框选局部")), ("Esc", tr("返回照片库")),
         ]),
     ]
@@ -194,8 +196,8 @@ class HelpDialog(QDialog):
         steps = Card(tr("挑选一组照片"))
         for number, text in enumerate((
             tr("选择或拖入照片文件夹。相似和连拍的照片会自动归为一组，同名的 RAW 与 JPEG 合为一张。"),
-            tr("在边栏打开“相似组”，点组标题右侧的“对比”，并排查看最多 4 张。"),
-            tr("点最好的一张，再点“仅保留此张”，其余标为忽略。然后进入下一组。"),
+            tr("点“开始选片”，逐组并排查看，每轮最多 4 张。中途可以停下，下次从同一组继续。"),
+            tr("点最好的一张，按回车只留这张，再按回车继续。留下的照片会与本组剩下的照片比较，直到整组看完。"),
             tr("判断合焦前点“原始像素”。按住 Shift 拖动可框选同一位置，比较局部清晰度。"),
         ), 1):
             row = QHBoxLayout()

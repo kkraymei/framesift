@@ -67,7 +67,8 @@ try {
     if (-not $Folder -and (Test-Path -LiteralPath $distPath)) {
         Remove-Item -LiteralPath $distPath -Recurse -Force  # staging output of an earlier run
     }
-    pyinstaller --clean --noconfirm --distpath $distPath framesift.spec
+    # Not the pyinstaller launcher: it stops working once the project folder has been moved.
+    python -m PyInstaller --clean --noconfirm --distpath $distPath framesift.spec
     if ($LASTEXITCODE -ne 0) {
         throw 'PyInstaller build failed.'
     }

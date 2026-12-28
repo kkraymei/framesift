@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .metadata import pairing_conflicts
-from .models import IMAGE_EXTENSIONS, JPEG_EXTENSIONS, RAW_EXTENSIONS, Asset
+from .models import IMAGE_EXTENSIONS, JPEG_EXTENSIONS, RAW_EXTENSIONS, Asset, path_id
 
 # Library packages look like one file in Finder but are folders full of managed originals,
 # previews and thumbnails. They are skipped below the chosen root, like hidden folders.
@@ -100,4 +100,11 @@ def discover(
         for path in paths:
             if path not in paired:
                 assets.append(Asset((path,), path, path if path.suffix.lower() in RAW_EXTENSIONS else None))
+    folders: dict[Path, Path] = {}
+    for asset in assets:
+        # Resolving asks the disk: once per folder instead of once per photo.
+        parent = asset.primary.parent
+        if parent not in folders:
+            folders[parent] = parent.resolve()
+        asset.__dict__["id"] = path_id(asset.primary, folders[parent])
     return sorted(assets, key=lambda a: str(a.primary).casefold())

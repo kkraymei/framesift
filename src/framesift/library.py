@@ -7,12 +7,13 @@ group; bucket members that belong to no group are collected under "其他照片"
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .advice import CATEGORIES, CATEGORY_OF, dynamic_flags, waived
 from .composition import keys as composition_keys
 from .composition import summary as composition_summary
+from .culling import DONE, NEW, REVIEW, STARTED, Tally, tally
 from .embedding import decode as _decode_vector
 from .i18n import say
 from .intent import group_intent
@@ -94,6 +95,7 @@ class Section:
     group: int | None = None  # index into Library.groups for similar sections
     total: int = 0  # members before filtering (for "3 / 5 张")
     note: str = ""  # one-line burst summary for similar groups (intent.group_intent)
+    members: list[str] = field(default_factory=list)  # of a group, before filtering
 
     @property
     def is_group(self) -> bool:
@@ -108,7 +110,11 @@ class Filters:
     tag: str = ""
     replacement: str = ""
     composition: str = ""  # a composition type key; "" for any
+    progress: str = ""  # a PROGRESS key: how far the photo's similar group has been marked
 
+
+# Filter choices for similar groups by how far they have been marked (culling.Tally.state).
+PROGRESS = {"open": (NEW, STARTED), REVIEW: (REVIEW,), DONE: (DONE,)}
 
 VIEW_TITLES = {
     "all": "所有照片",
@@ -137,13 +143,16 @@ class Library:
         self.judging_genre = ""  # genre for the "score" sort ("" = by subject), set by the window
         self._group_of: dict[str, int] = {}
         self._candidate_groups: set[int] = set()
+        self._progress_groups: set[int] = set()
         self._distances: dict[tuple[str, str], tuple[dict, dict, float | None]] = {}
         self._parsed: dict[str, tuple[dict, object]] = {}
         self._vectors: dict[str, tuple[object, object]] = {}
+        self._counted: tuple[int, dict[str, int]] = (0, {})  # records seen by counts(), and its result
 
     # ----- content -------------------------------------------------------------------------
     def set_records(self, records: list[dict]):
         self.records = list(records)
+        self._counted = (0, {})
         self.by_id = {r["id"]: r for r in self.records}
         self._distances.clear()
         self._parsed.clear()
@@ -154,6 +163,7 @@ class Library:
         if record["id"] in self.by_id:
             index = next(i for i, r in enumerate(self.records) if r["id"] == record["id"])
             self.records[index] = record
+            self._counted = (0, {})
         else:
             self.records.append(record)
         self.by_id[record["id"]] = record
@@ -169,6 +179,7 @@ class Library:
             if record is not None:
                 record.update(fields)
                 touched.add(self.group_of(identity))
+        self._counted = (0, {})
         for index in touched - {None}:
             self._apply_intent(self.groups[index])
 
@@ -211,6 +222,11 @@ class Library:
 
     def group_of(self, identity: str) -> int | None:
         return self._group_of.get(identity)
+
+    def members(self, identity: str) -> list[dict]:
+        """The photo's whole similar group, itself included; empty for a single photo."""
+        index = self.group_of(identity)
+        return [] if index is None else [self.by_id[i] for i in self.groups[index] if i in self.by_id]
 
     def merge(self, identities: list[str]) -> bool:
         if len(identities) < 2:
@@ -271,6 +287,8 @@ class Library:
             available = self.group_of(record["id"]) in self._candidate_groups
             if not flagged(record) or available != (filters.replacement == "yes"):
                 return False
+        if filters.progress and self.group_of(record["id"]) not in self._progress_groups:
+            return False
         if filters.composition and filters.composition not in composition_keys(record):
             return False
         if record.get("rating", 0) < filters.min_rating:
@@ -320,29 +338,43 @@ class Library:
             return sorted(values, key=lambda r: -r.get("rating", 0))
         return values
 
-    # ----- sidebar -------------------------------------------------------------------------
-    def counts(self) -> dict[str, int]:
-        counts = {
-            "all": len(self.records),
-            "similar": len(self.groups),
-            "flagged": sum(bool(flagged(r)) for r in self.records),
-            "keep": sum(r.get("mark") == "keep" for r in self.records),
-            "review": sum(r.get("mark") == "review" for r in self.records),
-            "ignore": sum(r.get("mark") == "ignore" for r in self.records),
-            "errors": sum(bool(r.get("error")) for r in self.records),
-            "subjects": len(self.records),
+    # ----- progress ------------------------------------------------------------------------
+    def tally(self, ids: list[str]) -> Tally:
+        return tally(ids, self.by_id.get)
+
+    def progress(self) -> dict[str, int]:
+        """How far picking has come, for the overview shown while no photo is selected."""
+        groups = [self.tally(group) for group in self.groups]
+        return {
+            "photos": len(self.records), "groups": len(groups), "grouped": sum(t.total for t in groups),
+            "open": sum(bool(t.unmarked) for t in groups), "started": any(t.marked for t in groups),
+            "unmarked": sum(t.unmarked for t in groups),
         }
-        for record in self.records:
+
+    # ----- sidebar -------------------------------------------------------------------------
+    def counts(self, appended: bool = False) -> dict[str, int]:
+        """``appended`` adds only the photos that arrived since the last call. It is for a running
+        scan, which asks several times a second; anything else may have changed older photos."""
+        done, counts = self._counted if appended else (0, {})
+        counts = dict(counts) or dict.fromkeys(("flagged", "keep", "review", "ignore", "errors"), 0)
+        counts.update(all=len(self.records), similar=len(self.groups), subjects=len(self.records))
+        for record in self.records[done:]:
+            counts["flagged"] += bool(flagged(record))
+            counts["errors"] += bool(record.get("error"))
+            if record.get("mark"):
+                counts[record["mark"]] += 1
             subject = effective_subject(record)
             key = f"subject:{subject['primary']}"
             counts[key] = counts.get(key, 0) + 1
             if subject["primary"] == "人物":
                 counts[f"{key}:{subject['action']}"] = counts.get(f"{key}:{subject['action']}", 0) + 1
-        return counts
+        self._counted = (len(self.records), counts)
+        return dict(counts)
 
-    def person_actions(self) -> list[str]:
+    def person_actions(self, counts: dict[str, int] | None = None) -> list[str]:
         """Known actions first, then any stored action names, then the unset action."""
-        seen = [effective_subject(r)["action"] for r in self.records if effective_subject(r)["primary"] == "人物"]
+        prefix = "subject:人物:"
+        seen = [key.removeprefix(prefix) for key in counts or self.counts() if key.startswith(prefix)]
         return [a for a in dict.fromkeys([*ACTIONS, "", *seen]) if a in seen]
 
     # ----- sections ------------------------------------------------------------------------
@@ -413,12 +445,17 @@ class Library:
             self._candidate_groups = {
                 n for n, group in enumerate(self.groups) if any(self._candidate(i) for i in group)
             }
+        if filters.progress:
+            wanted = PROGRESS[filters.progress]
+            self._progress_groups = {n for n, group in enumerate(self.groups) if self.tally(group).state in wanted}
         if view == "similar":
             return self._similar_sections(filters)
         if view == "subjects" or view.startswith("subject:"):
             return self._subject_sections(view, filters)
-        values = self._sorted([r for r in self.records if self.in_view(r, view) and self.passes(r, filters)],
-                              filters.sort)
+        values = self.records
+        if view != "all" or replace(filters, sort="default") != Filters():
+            values = [r for r in values if self.in_view(r, view) and self.passes(r, filters)]
+        values = self._sorted(values, filters.sort)
         return [Section(view, view_title(view), [r["id"] for r in values], 1, total=len(values))]
 
     def _similar_sections(self, filters: Filters) -> list[Section]:
@@ -433,6 +470,7 @@ class Library:
                 representative, filters.sort, len(group),
             )
             section.note = self.group_note(index)
+            section.members = [i for i in group if i in self.by_id]
             result.append(section)
         return result
 
@@ -487,6 +525,7 @@ class Library:
                         index, shown, representative, filters.sort, len(members),
                     )
                     section.note = self.group_note(index)
+                    section.members = [i for i in group if i in members]
                     result.append(section)
                 others = [r for r in visible if r["id"] not in grouped]
                 if others:

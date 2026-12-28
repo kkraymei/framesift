@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -272,3 +274,31 @@ def test_glass_setting_never_leaves_a_see_through_window(application, window, mo
     window.set_glass(False)
     assert not theme.theme.glass and "rgba(" not in application.styleSheet()
     assert window.store.get_setting("glass") is False
+
+
+UNREADABLE_THUMBNAILS = """
+import sys, time
+from pathlib import Path
+from PySide6.QtWidgets import QApplication
+from framesift.desktop import install_translation
+from framesift.thumbcache import ThumbnailCache
+
+application = QApplication([])
+install_translation(application, "zh")
+cache = ThumbnailCache()
+for path in Path(sys.argv[1]).iterdir():
+    cache.get(str(path), 96)
+while not cache.idle():
+    application.processEvents()
+    time.sleep(0.001)
+"""
+
+
+def test_unreadable_images_do_not_block_the_thumbnail_threads(tmp_path):
+    # Qt translates the error text inside the thread. While that needed Python, two threads
+    # could wait for each other, and the whole program with them.
+    for index in range(300):
+        (tmp_path / f"{index}.jpg").write_bytes(b"x" * (index % 7 + 1))
+    environment = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
+                       QT_QPA_PLATFORM="offscreen")
+    subprocess.run([sys.executable, "-c", UNREADABLE_THUMBNAILS, str(tmp_path)], env=environment, check=True, timeout=30)

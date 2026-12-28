@@ -20,7 +20,6 @@ import hashlib
 import io
 import os
 import threading
-import time
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -36,6 +35,7 @@ from .storage import Store
 from .subjects import VERSION, SubjectRecognizer
 
 ANALYSIS_LIMIT = 1280
+SAVE_TOGETHER = 64  # unchanged photos saved in one transaction
 THUMBNAIL_SIZE = 480
 
 _recognizer_lock = threading.Lock()
@@ -47,8 +47,8 @@ def default_workers() -> int:
 
 
 def background_workers() -> int:
-    """Half the scan's threads, so that the interface and photo loading stay responsive."""
-    return max(1, default_workers() // 2)
+    """Fewer threads than the scan, so that photos opened meanwhile still load quickly."""
+    return max(1, default_workers() * 3 // 4)
 
 
 class _Recognizer:
@@ -249,6 +249,31 @@ def _done(value) -> Future:
     return future
 
 
+def rescan_share(
+    store: Store, root: Path, records: list[dict], mode: str, sensitivity: float, sample: int = 60,
+) -> tuple[float, float]:
+    """The estimated shares of known photos the next scan analyses anew and only completes.
+    Subjects and compositions do not count: ``complete`` adds them while the window is in use.
+
+    Checks an even sample, as every check asks the disk for a file's size and date."""
+    if not records:
+        return 0.0, 0.0
+    stored = store.fingerprints(root)
+    chosen = records[:: -(-len(records) // sample)]
+    features = embedding.available()
+    fresh = partial = 0
+    for record in chosen:
+        try:
+            same = stored.get(record["id"]) == from_record(record).fingerprint(mode, sensitivity)
+        except OSError:
+            continue  # gone or unreadable: the scan reports it
+        if not same or record.get("error"):
+            fresh += 1
+        elif features and not embedding.current(record):
+            partial += 1
+    return fresh / len(chosen), partial / len(chosen)
+
+
 def scan(
     root: Path,
     data_dir: Path,
@@ -278,7 +303,7 @@ def scan(
         total = len(assets)
         pending: deque[tuple[Asset, str, str, Future]] = deque()
         queue = iter(assets)
-        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="framesift-scan") as pool, store.batch():
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="framesift-scan") as pool:
 
             def enqueue() -> bool:
                 asset = next(queue, None)
@@ -325,13 +350,34 @@ def scan(
                 return True
 
             cached_by_future: dict[Future, dict] = {}
+            unchanged: list[dict] = []
+
+            def report(record: dict) -> None:
+                records.append(record)
+                progress(len(records), total, Path(record["primary"]).name)
+                ready(record)
+
+            def save_unchanged() -> None:
+                # An open transaction keeps the window from saving marks, so each one stays short.
+                with store.batch():
+                    for record in unchanged:
+                        store.associate(root, record["id"])
+                for record in unchanged:
+                    report(record)
+                unchanged.clear()
+
             window = workers * 2
             while len(pending) < window and enqueue():
                 pass
-            completed = 0
-            flushed = time.monotonic()
             while pending and not cancel.is_set():
                 asset, fingerprint, kind, future = pending.popleft()
+                if kind == "cached":
+                    unchanged.append(future.result())
+                    if len(unchanged) >= SAVE_TOGETHER:
+                        save_unchanged()
+                    enqueue()
+                    continue
+                save_unchanged()  # results appear in order, and none waits for a slow photo
                 outcome = future.result()
                 if kind == "fresh":
                     record, thumbnail = outcome
@@ -348,19 +394,10 @@ def scan(
                     if outcome:
                         store.save_fields(asset.id, outcome)
                     store.associate(root, asset.id)
-                else:
-                    record = outcome
-                    store.associate(root, asset.id)
-                # Marks and ratings can be set during a scan: do not hold the write lock.
-                if kind != "cached" or time.monotonic() - flushed > 0.1:
-                    store.flush()
-                    flushed = time.monotonic()
-                records.append(record)
-                completed += 1
-                progress(completed, total, asset.primary.name)
-                ready(record)
+                report(record)
                 if not cancel.is_set():
                     enqueue()
+            save_unchanged()
             for *_, future in pending:
                 future.cancel()
         stopped = cancel.is_set()
@@ -439,3 +476,13 @@ def complete(
         return errors, total - finished
     finally:
         store.close()
+
+
+def complete_root(root: Path, data_dir: Path, **options) -> tuple[list[str], int]:
+    """:func:`complete` for the photos of ``root`` that a deferred scan has marked."""
+    store = Store(data_dir)
+    try:
+        records = [record for record in store.records(root) if record.get("deferred")]
+    finally:
+        store.close()
+    return complete(data_dir, records, **options)

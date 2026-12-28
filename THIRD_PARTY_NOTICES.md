@@ -1,4 +1,4 @@
-# FrameSift 1.0.0 — licensing and corresponding source
+# FrameSift 1.1.0 — licensing and corresponding source
 
 Copyright (c) 2026 FrameSift contributors.
 
@@ -6,7 +6,7 @@ FrameSift is free software distributed under the GNU Affero General Public
 License, version 3 only (AGPL-3.0-only), without warranty. See LICENSE.
 The complete application source, build scripts, model files and model
 provenance for this release are available at
-https://github.com/kkraymei/framesift/tree/v1.0.0 .
+https://github.com/kkraymei/framesift/tree/v1.1.0 .
 
 Third-party works retain their own licenses. In a desktop distribution,
 look under _internal on Windows and Linux, or inside the application bundle
@@ -31,7 +31,7 @@ on macOS, for the files described below.
   for versions. Source archives are available from
   https://download.qt.io/archive/qt/ and https://download.qt.io/archive/QtForPython/ .
 - Pillow, NumPy, OpenCV, platformdirs, ExifRead, ONNX Runtime, orjson, rawpy
-  and pillow-heif: see the respective .dist-info directories for package
+  and pillow-heif, and PyObjC on macOS: see the respective .dist-info directories for package
   metadata, licensing information and bundled library notices.
 - PyInstaller bootloader: GPL with the PyInstaller distribution exception.
   See https://pyinstaller.org/en/stable/license.html .
