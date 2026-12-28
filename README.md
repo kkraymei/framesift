@@ -4,7 +4,7 @@
 
 Cull bursts offline. Compare up to four frames at a time, inspect focus and expressions at full resolution, then export your picks with ratings. Your photos stay on your computer.
 
-[下载 v1.1.0 / Download](https://github.com/kkraymei/framesift/releases/tag/v1.1.0) · [快捷键](QUICKSTART.txt) · [English](#english) · [源码运行](#运行) · [分析局限](#分析局限) · [AGPL-3.0](LICENSE)
+[下载 v1.1.1 / Download](https://github.com/kkraymei/framesift/releases/tag/v1.1.1) · [快捷键](QUICKSTART.txt) · [English](#english) · [源码运行](#运行) · [分析局限](#分析局限) · [AGPL-3.0](LICENSE)
 
 ![四张连拍选片示意，第三张标记为保留。Illustrated four-frame comparison.](docs/overview.svg)
 
@@ -29,7 +29,7 @@ Cull bursts offline. Compare up to four frames at a time, inspect focus and expr
 
 在 [Releases](https://github.com/kkraymei/framesift/releases/latest) 选择对应的 ZIP，用 `SHA256SUMS.txt` 核对下载。macOS 和 Linux 构建尚未通过实机验证。发行包未签名或公证。
 
-| 平台 | v1.1.0 压缩包 | 启动 |
+| 平台 | v1.1.1 压缩包 | 启动 |
 | --- | --- | --- |
 | Windows x64 | `framesift-windows-X64.zip` | 完整解压后运行 `framesift.exe`，保留 `_internal` 文件夹 |
 | macOS Apple Silicon | `framesift-macos-ARM64.zip` | 将 `FrameSift.app` 拖入「应用程序」 |
@@ -43,12 +43,14 @@ Drag in a folder and start culling. Select a frame and press **Enter** to carry 
 
 Export a CSV or JSON list, rated JPEG copies, RAW copies with XMP sidecars, or HEIC copies. Culling never deletes originals. The separate HEIC conversion CLI can delete sources if explicitly requested. [Local model notes](src/framesift/resources/models/MODELS.md)
 
-## 未发布的改进
+## 1.1.1 更新
+
+升级后请扫描一次，主体识别和评分所需的数据会在后台更新，期间可以照常选片。画质分析不会重做（精细模式扫描过的 RAW 除外），标记、星级、备注和主体修正保留。
 
 - **相似组按拍摄顺序排列**。组的先后由组内最早一张的拍摄时间决定，最早的一张也是组内的“比较基准”，同一秒内按文件名排列；没有拍摄时间的排在最后。“开始选片”也按这个顺序逐组进行。已有分组打开即生效，无需重新扫描。排序菜单新增“拍摄顺序”，组内也可按时间排列。
 - **多主体识别**。同一人的局部框、围住多人的大框、同一物体的重复类别会用姿态关键点和重叠程度合并；对焦点落在领带、手机、道具上时仍以人物为主体；局部补检得到的半截主体会换成完整的框。明显小于主体的路人不再触发“同类主体出框”“人脸可能漏检”和眼部提示。扫描一次即可更新主体结果，画质分析不会重做。
 - **RAW 显影**。对比页新增“RAW”开关，把有 RAW 的照片一起换成中性显影。预览和精细扫描改用半尺寸显影并允许并行，“原始像素”仍完整解码。精细模式扫描过的 RAW 需要重新分析一次。
-- **分批扫描**。扫描先完成缩略图、画质测量和分组，之后即可开始筛查；主体、人脸、构图和对焦点锐度由同一个低优先级进程机制在后台按拍摄顺序补齐，状态栏显示进度，可以暂停和继续，关闭软件后下次打开自动接着分析。后台分析不改变分组和组的顺序，也不会覆盖期间做的标记、评分和备注。补齐之前，质量提示、技术分和主体分类可能不全。
+- **分批扫描**。扫描先完成缩略图、画质测量和分组，之后即可开始筛查；主体、人脸、构图和对焦点锐度由同一个低优先级进程机制在后台按拍摄顺序补齐，状态栏显示进度，可以暂停和继续，关闭软件后下次打开自动接着分析。后台分析不改变分组和组的顺序，也不会覆盖期间做的标记、评分和备注。补齐之前，质量提示、两个评分和主体分类可能不全。
 - **两个评分**。可用度始终显示，和选片建议同源；技术评分由开关显示，按赛事评审项目与论文结论重新设计。升级后扫描一次，后台会从缩略图补齐所需的色彩数据。
 - **GPU 加速（macOS）**。主体检测与姿态通过 Core ML 在 GPU 上运行，启动时先与 CPU 结果核对，出错自动退回 CPU，可在设置中关闭。Windows 和 Linux 仍使用 CPU。
 
@@ -250,5 +252,5 @@ GitHub Actions 在三平台运行测试（`QT_QPA_PLATFORM=offscreen`）后构�
 ## 开源许可
 
 FrameSift 以 [GNU Affero General Public License 第 3 版](LICENSE)（AGPL-3.0-only）发布，不提供任何担保。
-[1.1.0 对应源码](https://github.com/kkraymei/framesift/tree/v1.1.0)包含构建脚本和模型文件。
+[1.1.1 对应源码](https://github.com/kkraymei/framesift/tree/v1.1.1)包含构建脚本和模型文件。
 第三方库、字体及模型保留各自的许可，详见[第三方声明](THIRD_PARTY_NOTICES.md)和[模型说明](src/framesift/resources/models/MODELS.md)。
