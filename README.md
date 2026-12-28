@@ -4,7 +4,9 @@
 
 当前版本 **1.0.0**。Windows 发行包解压后运行 `framesift.exe`，保留旁边的 `_internal` 文件夹。源码用户请参阅[运行](#运行)。
 
-FrameSift 是离线、跨平台的原生桌面选片工具：在本机找出相似和连拍照片，按主体分组，便于并排比较、评分和挑选。原图始终只读。使用 Python、PySide6-Essentials、Pillow、NumPy、OpenCV 和可选的 ONNX Runtime，不依赖浏览器或网络服务。
+离线、跨平台的原生桌面选片工具。在本机分组整理连拍和相似照片，复核对焦、清晰度与构图，并评分、挑选；无需上传照片，不修改原图。 使用 Python、PySide6-Essentials、Pillow、NumPy、OpenCV 和可选的 ONNX Runtime，不依赖浏览器或网络服务。
+
+Cull bursts and similar photos offline on a cross-platform desktop app. Compare focus, sharpness and composition side by side, then rate your picks without uploading or changing the originals.
 
 ## 1.0.0 功能与扫描说明
 
