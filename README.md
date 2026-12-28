@@ -2,15 +2,25 @@
 
 [下载发行包](https://github.com/kkraymei/framesift/releases/latest) · [快速上手](QUICKSTART.txt) · [AGPL-3.0](LICENSE)
 
-当前版本 **1.0.0**。Windows 发行包解压后运行 `framesift.exe`，保留旁边的 `_internal` 文件夹。源码用户请参阅[运行](#运行)。
+当前版本 **1.1.0**。Windows 发行包解压后运行 `framesift.exe`，保留旁边的 `_internal` 文件夹。源码用户请参阅[运行](#运行)。
 
 离线、跨平台的原生桌面选片工具。在本机分组整理连拍和相似照片，复核对焦、清晰度与构图，并评分、挑选；无需上传照片，不修改原图。 使用 Python、PySide6-Essentials、Pillow、NumPy、OpenCV 和可选的 ONNX Runtime，不依赖浏览器或网络服务。
 
 Cull bursts and similar photos offline on a cross-platform desktop app. Compare focus, sharpness and composition side by side, then rate your picks without uploading or changing the originals.
 
+## 1.1.0 更新
+
+从 1.0.0 升级不需要重新分析照片库，标记、评分与主体修正保留。
+
+- **大量照片扫描更流畅**。扫描改在独立的低优先级进程中运行，期间可以照常浏览和保存标记。再次扫描未变化的照片明显加快，分析结果不变。
+- **逐轮选片**。每轮并排最多 4 张，留下的一张继续与本组其余照片比较，可以中途停下再继续。
+- **HEIC 转换**。从照片库导出 HEIC 副本，或直接转换任意照片，也可以使用命令行和系统右键菜单。
+- **索尼原厂显影**（Windows）。通过 IEDT 调用 Imaging Edge Edit，把 ARW 显影为 JPEG 或 16 位 TIFF。
+- **修复与体积**。修复 Windows 上软件放在中文文件夹时无法检测人脸的问题，并减小 Windows 发行包。
+
 ## 1.0.0 功能与扫描说明
 
-**升级后请预留时间重新扫描整个照片库。** 分析版本升至 5，首次复扫会重新解码并分析全部照片。请先确认已开启本地主体识别。人工标记、评分与主体修正保留，旧缩略图不会自动清理。
+**从 1.0.0 之前的版本升级，请预留时间重新扫描整个照片库。** 分析版本升至 5，首次复扫会重新解码并分析全部照片。请先确认已开启本地主体识别。人工标记、评分与主体修正保留，旧缩略图不会自动清理。
 
 - **构图分析**。在“全部构图”筛选或直接搜索三分法、对称、三角形、框架、曲线、汇聚线、重复排列和留白等类型。检查器列出判断依据，在对比页开启“构图线”即可核对。框架要求四边围合，曲线也可能来自道具边缘。构图类型仅作描述，不影响评分。
 - **相机对焦点**。支持读取部分索尼照片的对焦位置，有记录时显示实际对焦框，可一键放大到原始像素复核。对焦点只表示相机记录的位置，不能证明合焦。距离与景深估算仅支持 ILCE-7RM5，人物距离误差约 ±25%，近摄超出校准范围时仅给上限。
@@ -195,5 +205,5 @@ GitHub Actions 在三平台运行测试（`QT_QPA_PLATFORM=offscreen`）后构�
 ## 开源许可
 
 FrameSift 以 [GNU Affero General Public License 第 3 版](LICENSE)（AGPL-3.0-only）发布，不提供任何担保。
-[1.0.0 对应源码](https://github.com/kkraymei/framesift/tree/v1.0.0)包含构建脚本和模型文件。
+[1.1.0 对应源码](https://github.com/kkraymei/framesift/tree/v1.1.0)包含构建脚本和模型文件。
 第三方库、字体及模型保留各自的许可，详见[第三方声明](THIRD_PARTY_NOTICES.md)和[模型说明](src/framesift/resources/models/MODELS.md)。

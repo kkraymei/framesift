@@ -1,4 +1,4 @@
-# FrameSift 1.0.0 — licensing and corresponding source
+# FrameSift 1.1.0 — licensing and corresponding source
 
 Copyright (c) 2026 FrameSift contributors.
 
@@ -6,7 +6,7 @@ FrameSift is free software distributed under the GNU Affero General Public
 License, version 3 only (AGPL-3.0-only), without warranty. See LICENSE.
 The complete application source, build scripts, model files and model
 provenance for this release are available at
-https://github.com/kkraymei/framesift/tree/v1.0.0 .
+https://github.com/kkraymei/framesift/tree/v1.1.0 .
 
 Third-party works retain their own licenses. In a desktop distribution,
 look under _internal on Windows and Linux, or inside the application bundle
