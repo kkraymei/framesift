@@ -12,7 +12,7 @@ license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/*.txt"]
 requires-python = ">=3.11,<3.15"
 dependencies = [
   "PySide6-Essentials>=6.8,<7",
-  "Pillow>=11,<13",
+  "Pillow>=11,<14",
   "numpy>=2.1,<3",
   "opencv-python-headless>=4.10,<5",
   "platformdirs>=4.3,<5",
@@ -23,12 +23,14 @@ dependencies = [
 
 [project.optional-dependencies]
 raw = ["rawpy>=0.25,<0.28"]
-heif = ["pillow-heif>=1,<2"]
+# 1.9 is the first version that writes tiles. PyObjC reaches macOS's own HEIC encoder.
+heif = ["pillow-heif>=1.9,<2", "pyobjc-framework-Quartz>=10; sys_platform == 'darwin'"]
 dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
 build = ["pyinstaller>=6.12,<7"]
 
 [project.scripts]
 frameshift = "frameshift.__main__:main"
+frameshift-heic = "frameshift.heic:main"
 
 [tool.setuptools.dynamic]
 version = {attr = "frameshift.__version__"}
@@ -44,6 +46,7 @@ include-package-data = false
 frameshift = [
   "resources/NotoSansCJKsc-Regular.otf", "resources/OFL.txt",
   "resources/frameshift.icns", "resources/frameshift.ico", "resources/frameshift.png",
+  "resources/menu_en.qm", "resources/menu_zh.qm",
   "resources/models/MODELS.md", "resources/models/AGPL-3.0.txt",
   "resources/models/APACHE-2.0.txt", "resources/models/VITPOSE-LICENSE.txt",
   "resources/models/YUNET-LICENSE.txt",

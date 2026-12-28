@@ -13,9 +13,43 @@ SMOKE_TICKS = 240  # 500 ms ticks before a smoke test cancels the scan (2 minute
 STOP_TICKS = 60  # further ticks allowed for the cancelled scan to wind down
 
 
+def _use_console() -> None:
+    """Give the windowed Windows app somewhere to print: a redirection, or the calling console."""
+    if sys.platform != "win32" or sys.stdout is not None:
+        return
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetStdHandle.restype = wintypes.HANDLE
+    kernel.GetFileType.argtypes = [wintypes.HANDLE]
+    kernel.AttachConsole(-1)  # ATTACH_PARENT_PROCESS
+    for name, number in (("stdout", -11), ("stderr", -12)):
+        handle = kernel.GetStdHandle(number)
+        try:
+            if handle and kernel.GetFileType(handle) in (1, 3):  # a file or a pipe
+                stream = os.fdopen(msvcrt.open_osfhandle(handle, 0), "w", encoding="utf-8", buffering=1)
+            else:
+                stream = open("CONOUT$", "w", encoding="utf-8", buffering=1)  # noqa: SIM115
+        except OSError:
+            stream = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+        setattr(sys, name, stream)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="FrameShift · offline native photo comparison")
-    parser.add_argument("folder", nargs="?", help="Open and scan this photo directory")
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--heic"]:
+        _use_console()
+        from .heic import main as convert
+
+        return convert(argv[1:])
+    parser = argparse.ArgumentParser(
+        description="FrameShift · offline native photo comparison",
+        epilog="frameshift --heic converts photos to HEIC without a window; see frameshift --heic --help.",
+    )
+    parser.add_argument("paths", nargs="*", metavar="path",
+                        help="Open and scan this photo directory. Photos or several directories open the HEIC converter")
     parser.add_argument("--data-dir", type=Path, help="Keep database and caches in this separate directory")
     parser.add_argument("--smoke-test", action="store_true", help="Run a short offscreen startup check")
     parser.add_argument("--mode", choices=("fast", "balanced", "precise"), help="Initial scan mode")
@@ -26,6 +60,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--language", choices=("system", *i18n.LANGUAGES),
                         help="Interface language for this run (default: the one chosen in Settings)")
     options = parser.parse_args(argv)
+    # Photos dropped on the app's icon arrive as arguments.
+    convert = options.paths if len(options.paths) > 1 or any(map(os.path.isfile, options.paths)) else []
+    options.folder = None if convert else next(iter(options.paths), None)
     if options.install_update:
         from . import installer
 
@@ -100,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
             if options.smoke_test:
                 raise
             QMessageBox.warning(window, tr("无法打开照片文件夹"), say(str(exc)))
+    if convert:
+        QTimer.singleShot(0, lambda: window.open_converter([Path(path) for path in convert]))
     if not options.smoke_test:
         QTimer.singleShot(0, window.start_updates)
     elapsed = 0

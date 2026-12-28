@@ -75,7 +75,7 @@ class SettingsDialog(QDialog):
         scanning.add(label(tr("更改扫描选项后，重新扫描才会生效。"), "caption", wrap=True))
         layout.addWidget(scanning)
         # Leaving a running scan's language alone keeps its progress and errors readable.
-        self.language.setEnabled(not main.busy)
+        self.language.setEnabled(not main.busy and not main.converting)
         scanning.setEnabled(not main.busy)
 
         storage = Card(tr("数据"))

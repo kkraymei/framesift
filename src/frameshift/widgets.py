@@ -162,12 +162,14 @@ def alert(parent, title: str, text: str = "") -> None:
     box.exec()
 
 
-def confirm(parent, title: str, text: str, action: str, cancel: str) -> bool:
-    """Ask before an action. The button names what will happen instead of "yes"."""
+def confirm(parent, title: str, text: str, action: str, cancel: str, risky: bool = False) -> bool:
+    """Ask before an action. The button names what will happen instead of "yes". Return chooses
+    a ``risky`` action only when its button was reached on purpose."""
     box = _alert_box(parent, title, text)
     accept = box.addButton(action, QMessageBox.ButtonRole.AcceptRole)
-    box.setDefaultButton(accept)
-    box.setEscapeButton(box.addButton(cancel, QMessageBox.ButtonRole.RejectRole))
+    reject = box.addButton(cancel, QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(reject if risky else accept)
+    box.setEscapeButton(reject)
     box.exec()
     return box.clickedButton() is accept
 

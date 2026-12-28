@@ -105,6 +105,7 @@ class MainWindow(QMainWindow):
         self.cancel = threading.Event()
         self.busy = False
         self.closing = False
+        self.converter = None  # the open HeicWindow, if any
         self.replaced = False  # another window took over (language change); closing must not quit
         self.errors: list[str] = []
         self.view = "all"
@@ -204,6 +205,9 @@ class MainWindow(QMainWindow):
             tr("FrameShift 在本机找出相似和连拍照片，按主体分组，便于并排比较、评分和挑选。原图始终只读。"),
             tr("也可以把文件夹拖到窗口中 · 支持 JPEG、HEIF、PNG、TIFF、WebP 和相机 RAW"),
         )
+        convert = link_button(tr("只转换格式：转换为 HEIC…"))
+        convert.clicked.connect(lambda: self.open_converter())
+        self.welcome.layout().insertWidget(self.welcome.layout().count() - 1, convert, 0, Qt.AlignmentFlag.AlignHCenter)
         self.pages.addWidget(self.welcome)
         self.pages.addWidget(self._build_library_page())
         self.compare = ComparePage(self.lookup, self.cache, self._submit, lambda: self.store)
@@ -329,6 +333,9 @@ class MainWindow(QMainWindow):
         export_menu = QMenu(self.export_button)
         export_menu.addAction(tr("导出选择清单（CSV／JSON）…"), self.export_results)
         export_menu.addAction(tr("导出评分副本（RAW＋XMP／JPEG）…"), self.export_ratings)
+        export_menu.addAction(tr("导出 HEIC 副本…"), self.export_heic)
+        export_menu.addSeparator()
+        export_menu.addAction(tr("转换其他照片为 HEIC…"), lambda: self.open_converter())
         self.export_button.setMenu(export_menu)
         row.addWidget(self.export_button)
         row.addSpacing(6)
@@ -515,8 +522,15 @@ class MainWindow(QMainWindow):
         def run(handler, sequence):
             # The menu bar stays live while the workbench or a crop window is in front. Keys
             # meant for that window must not rate or mark photos in the library behind it.
-            modal = QApplication.activeModalWidget()
-            if modal is None:
+            modal, front = QApplication.activeModalWidget(), QApplication.activeWindow()
+            if modal is None and front is not None and front is self.converter:
+                if sequence == "Ctrl+W":
+                    front.close()
+                elif sequence in front.commands:
+                    front.commands[sequence]()
+                elif sequence in (None, "Ctrl+,", "Ctrl+M", "Ctrl+?"):
+                    handler()
+            elif modal is None:
                 handler()
             elif sequence == "Ctrl+W":
                 modal.close()
@@ -546,7 +560,9 @@ class MainWindow(QMainWindow):
         exports = [
             item(file, tr("导出选择清单（CSV／JSON）…"), self.export_results),
             item(file, tr("导出评分副本（RAW＋XMP／JPEG）…"), self.export_ratings),
+            item(file, tr("导出 HEIC 副本…"), self.export_heic),
         ]
+        item(file, tr("转换其他照片为 HEIC…"), lambda: self.open_converter())
         file.addSeparator()
         item(file, tr("在访达中显示数据目录"), self.open_data_directory)
         file.addSeparator()
@@ -1477,6 +1493,7 @@ class MainWindow(QMainWindow):
         split = menu.addAction(tr("移出相似组"), self.split_selected)
         split.setEnabled(any(self.library.group_of(i) is not None for i in ids))
         menu.addSeparator()
+        menu.addAction(tr("导出 HEIC 副本…"), self.export_heic).setEnabled(not self.busy)
         reveal = menu.addAction(self._reveal_text(), lambda: self.reveal(self.by_id[ids[0]]))
         reveal.setEnabled(count == 1)
         menu.exec(position)
@@ -1528,6 +1545,81 @@ class MainWindow(QMainWindow):
             )
 
         self._submit(lambda _: export_rated_copies(records, root, target), done)
+
+    def export_heic(self):
+        if not self.root or not self.records or self.busy:
+            return
+        try:
+            from .heic import export_heic_copies, new_folder
+            from .heic_dialog import HeicDialog
+        except ImportError:
+            alert(self, tr("无法导出"), tr("未安装 HEIC 支持。请安装 pillow-heif。"))
+            return
+        dialog = HeicDialog(self)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        records, size = [dict(r) for r in dialog.records()], dialog.size.currentData()
+        dialog.deleteLater()
+        if not accepted:
+            return
+        parent = QFileDialog.getExistingDirectory(self, tr("选择输出位置：将在其中新建“FrameShift HEIC”文件夹"))
+        if not parent:
+            return
+        target = new_folder(Path(parent), "FrameShift HEIC")
+        try:
+            self.store.assert_export_safe(target)
+        except ValueError as exc:
+            alert(self, tr("无法导出"), say(str(exc)))
+            return
+        self.cancel.clear()
+        self.set_busy(True, tr("正在导出 HEIC 副本…"))
+        self.notify(tr("正在导出 HEIC 副本；原图只读…"))
+        root = self.root
+
+        def done(report):
+            self.set_busy(False)
+            count = report["converted"] + report["copied"]
+            title = tr("导出已停止") if report["cancelled"] else tr("HEIC 副本已导出")
+            self.notify(tr("已导出 {0} 张 HEIC 副本：{1}", count, target) if count else tr("没有导出任何照片。"))
+            if self.closing:
+                return
+            lines = [tr("输出：{0}", target) if count else tr("没有导出任何照片。")]
+            if report["converted"]:
+                before, after = (f"{report[key] / 1e6:.1f} MB" for key in ("before", "after"))
+                lines.append(tr("已转换 {0} 张，{1} → {2}", report["converted"], before, after))
+            if report["copied"]:
+                lines.append(tr("已是 HEIC，直接复制 {0} 张", report["copied"]))
+            if report["raw"]:
+                lines.append(tr("只有 RAW，已跳过 {0} 张", len(report["raw"])))
+            if report["failed"]:
+                lines.append(tr("失败 {0} 张", len(report["failed"])))
+                lines += [f"{name}: {say(reason)}" for name, reason in report["failed"][:10]]
+            alert(self, title, "\n".join(lines))
+
+        self._submit(
+            lambda signals: export_heic_copies(
+                records, root, target, size, self.cancel.is_set, signals.progress.emit
+            ),
+            done,
+            True,
+        )
+
+    def open_converter(self, paths: list[Path] | None = None):
+        """The window that converts any photos, in the library or not."""
+        if self.converter is None:
+            try:
+                from .heic_window import HeicWindow
+            except ImportError:
+                alert(self, tr("无法转换"), tr("未安装 HEIC 支持。请安装 pillow-heif。"))
+                return
+            self.converter = HeicWindow(self)
+        self.converter.show()
+        self.converter.raise_()
+        self.converter.activateWindow()
+        self.converter.add(paths or [])
+
+    @property
+    def converting(self) -> bool:
+        return self.converter is not None and self.converter.converting
 
     def export_results(self):
         if not self.records:
@@ -1669,7 +1761,7 @@ class MainWindow(QMainWindow):
         self.update_button.setVisible(bool(text))
 
     def install_update(self):
-        if self.busy:
+        if self.busy or self.converting:
             alert(self, tr("暂时不能更新"), tr("请等当前任务完成，或先停止扫描。"))
             return
         self.updater.install()
@@ -1701,13 +1793,16 @@ class MainWindow(QMainWindow):
 
     def choose_language(self, choice: str):
         """Store the choice; the window is rebuilt because every label is set when it is built."""
-        if self.busy or choice == self.store.get_setting("language", SYSTEM):
+        if self.busy or self.converting or choice == self.store.get_setting("language", SYSTEM):
             return
         self.store.set_setting("language", choice)
         if resolve(choice) != current():
             self.languageChanged.emit()
 
     def closeEvent(self, event):
+        if self.converter is not None and not self.converter.close():  # still converting, and should go on
+            event.ignore()
+            return
         self._flush_note()
         if self.jobs:
             self.closing = True
@@ -1734,6 +1829,7 @@ def reopen(old: MainWindow) -> MainWindow:
     """
     application = QApplication.instance()
     geometry, view, selected = old.saveGeometry(), old.view, old.gallery.selected_ids()
+    converting = None if old.converter is None else [photo.path for photo in old.converter.photos()]
     quits = application.quitOnLastWindowClosed()
     application.setQuitOnLastWindowClosed(False)
     old.replaced = True
@@ -1746,6 +1842,8 @@ def reopen(old: MainWindow) -> MainWindow:
         window.show()
         window.sidebar.select(view)
         window.gallery.select(selected)
+        if converting is not None:
+            window.open_converter(converting)
     finally:
         application.setQuitOnLastWindowClosed(quits)
     old.deleteLater()

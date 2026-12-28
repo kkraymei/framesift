@@ -82,6 +82,7 @@ jobs:
         run: |
           mkdir -p release
           ditto -c -k --sequesterRsrc --keepParent dist/FrameShift.app "release/frameshift-macos-${{ runner.arch }}.zip"
+          ditto -c -k --keepParent "mac/转换为 HEIC.workflow" release/heic-finder-action.zip
       - name: ZIP Linux distribution
         if: runner.os == 'Linux'
         shell: bash

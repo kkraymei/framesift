@@ -31,7 +31,7 @@ on macOS, for the files described below.
   for versions. Source archives are available from
   https://download.qt.io/archive/qt/ and https://download.qt.io/archive/QtForPython/ .
 - Pillow, NumPy, OpenCV, platformdirs, ExifRead, ONNX Runtime, orjson, rawpy
-  and pillow-heif: see the respective .dist-info directories for package
+  and pillow-heif, and PyObjC on macOS: see the respective .dist-info directories for package
   metadata, licensing information and bundled library notices.
 - PyInstaller bootloader: GPL with the PyInstaller distribution exception.
   See https://pyinstaller.org/en/stable/license.html .

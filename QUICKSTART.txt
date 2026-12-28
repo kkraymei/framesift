@@ -30,6 +30,9 @@ macOS 把 FrameShift.app 拖到“应用程序”后打开。应用未公证，�
 - 右键照片：对比、标记、评分、合并／移出相似组、在资源管理器中显示。
 - 筛选按钮（标题右侧）：按星级、质量标签、替代片和构图类型筛选。
 - 导出图标：导出 CSV／JSON 清单，或导出带评分的副本（RAW＋XMP、JPEG 只改元数据）。
+- 导出图标或右键菜单中的“导出 HEIC 副本”：把照片转成 HEIC，存入新建的文件夹，原图不变。
+- 只想转换格式：在导出菜单或起始页打开“转换为 HEIC”，拖入照片或文件夹，不需要先扫描。
+  也可以把照片直接拖到 frameshift.exe 图标上。
 
 界面跟随系统的浅色／深色和语言设置，也可以在“设置”中固定为中文或英文。F1 查看全部快捷键。
 English: the interface follows the system language. To change it, open Settings > Language.
