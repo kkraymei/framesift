@@ -22,7 +22,7 @@ from .advice import CATEGORY_MARKS
 from .culling import DONE, NEW, REVIEW, ROUND, tally
 from .i18n import say, tr
 from .icons import paint_icon
-from .judging import score_label
+from .judging import technical_label, usability_label, usability_role
 from .library import Section, flagged, problem_categories
 from .thumbcache import ThumbnailCache
 
@@ -58,8 +58,9 @@ class Gallery(QAbstractScrollArea):
         self.viewport().setMouseTracking(True)
         self.records = records
         self.cache = cache
-        # Set by the window while dual-track scoring is on: record -> judging.judge() result.
+        # Set by the window: record -> judging.judge() result, and whether to show the technical score too.
         self.judge: Callable[[dict], dict] | None = None
+        self.show_technical = False
         self.sections: list[Section] = []
         self.show_headers = False
         self.collapsed: set[str] = set()
@@ -696,10 +697,13 @@ class Gallery(QAbstractScrollArea):
             right -= 25
         if self.judge is not None and not record.get("error"):
             result = self.judge(record)
-            role = {"通过": "green", "修后复核": "orange", "不符用途": "red"}.get(result["state"])
-            x = bounds.left() + (34 if mark else 6)
-            self._pill(painter, x, bounds.top() + 8, say(result["state"]) + " " + score_label(result), p,
-                       color=p.q(role) if role else None)
+            x, y = bounds.left() + (34 if mark else 6), bounds.top() + 8
+            if result["usability"] is not None:
+                role = usability_role(result)
+                text = say("不符用途") if result["state"] == "不符用途" else tr("可用 {0}", usability_label(result))
+                self._pill(painter, x, y, text, p, color=p.q(role) if role else None)
+                if self.show_technical and result["technical"] is not None:
+                    self._pill(painter, x, y + 20, tr("技术 {0}", technical_label(result)), p)
         if section.is_group:
             if identity == section.representative:
                 self._pill(painter, bounds.left() + 6, bounds.bottom() - 23, tr("比较基准"), p)

@@ -17,7 +17,7 @@ from .culling import DONE, NEW, REVIEW, STARTED, Tally, tally
 from .embedding import decode as _decode_vector
 from .i18n import say
 from .intent import group_intent
-from .review import evidence, technical
+from .review import evidence
 from .similarity import _distance, _features, shooting_order
 from .subjects import ACTIONS, SUBJECTS
 
@@ -33,8 +33,8 @@ FLAG_NAMES.update(
 )
 # Findings that do not stop a photo from being suggested as a replacement.
 _ACCEPTABLE = {"cut_slight"}
-SORTS = {"default": "默认顺序", "technical": "技术分优先", "sharpness": "清晰度优先", "issues": "问题照片优先", "rating": "星级优先",
-         "score": "作品分优先", "time": "拍摄顺序"}
+SORTS = {"default": "默认顺序", "usable": "可用度优先", "sharpness": "清晰度优先", "issues": "问题照片优先", "rating": "星级优先",
+         "score": "技术评分优先", "time": "拍摄顺序"}
 UNSET_ACTION = "未确定动作"
 
 
@@ -140,7 +140,8 @@ class Library:
         self.records: list[dict] = []
         self.by_id: dict[str, dict] = {}
         self.groups: list[list[str]] = []
-        self.judging_genre = ""  # genre for the "score" sort ("" = by subject), set by the window
+        self.judging_genre = ""  # genre for the technical score ("" = by subject), set by the window
+        self._scores: dict[str, tuple[tuple, dict]] = {}
         self._group_of: dict[str, int] = {}
         self._candidate_groups: set[int] = set()
         self._progress_groups: set[int] = set()
@@ -155,6 +156,7 @@ class Library:
         self._counted = (0, {})
         self.by_id = {r["id"]: r for r in self.records}
         self._distances.clear()
+        self._scores.clear()
         self._parsed.clear()
         self._vectors.clear()
         self.set_groups([[i for i in g if i in self.by_id] for g in self.groups])
@@ -263,7 +265,7 @@ class Library:
         return sorted(candidates, key=rank)[:limit]
 
     def peers_without(self, identity: str, keys: set[str]) -> list[dict]:
-        """Same-group photos showing none of ``keys``, not marked ignore, best technical score first."""
+        """Same-group photos showing none of ``keys``, not marked ignore, most usable first."""
         index = self.group_of(identity)
         if index is None:
             return []
@@ -272,7 +274,9 @@ class Library:
             if i != identity and i in self.by_id and not self.by_id[i].get("error")
             and self.by_id[i].get("mark") != "ignore" and not keys & set(flagged(self.by_id[i]))
         ]
-        return sorted(found, key=lambda r: (-(technical(r) or 0), r["primary"].casefold()))
+        from .judging import usability_order
+
+        return sorted(found, key=lambda r: (usability_order(self.scores(r)), r["primary"].casefold()))
 
     def passes(self, record: dict, filters: Filters) -> bool:
         if filters.tag == "clean":
@@ -316,20 +320,32 @@ class Library:
             return bool(record.get("error"))
         return True
 
+    def scores(self, record: dict) -> dict:
+        """``judging.judge`` for a photo, kept until anything it reads is replaced: the gallery
+        asks for every visible photo on each repaint, and a sort for all of them."""
+        from .judging import judge  # judging builds on this module
+
+        used = (*(record.get(key) for key in ("analysis", "subject", "composition", "appearance", "_group", "judgement")),
+                record.get("subject_override"), record.get("dismissed"), record.get("deferred"), self.judging_genre)
+        cached = self._scores.get(record["id"])
+        if cached is None or any(a is not b for a, b in zip(cached[0][:7], used[:7])) or cached[0][7:] != (list(used[7] or []), *used[8:]):
+            cached = ((*used[:7], list(used[7] or []), *used[8:]), judge(record, self.judging_genre))
+            self._scores[record["id"]] = cached
+        return cached[1]
+
     def _sorted(self, values: list[dict], sort: str) -> list[dict]:
-        if sort == "score":
-            from .judging import judge  # judging builds on this module
+        if sort in ("score", "usable"):
+            from .judging import usability_order  # judging builds on this module
 
             def rank(record):
-                result = judge(record, self.judging_genre)
-                usable = {"通过": 0, "修后复核": 1, "待复核": 2, "不符用途": 3}[result["state"]]
-                return (usable, -(result["score"] if result["score"] is not None else result["estimate"] or 0))
+                result = self.scores(record)
+                order = usability_order(result)
+                # Photos ruled out by hand stay last; those without a score follow the scored ones.
+                return order if sort == "usable" else (order[0], result["technical"] is None, -(result["technical"] or 0))
 
             return sorted(values, key=rank)
         if sort == "time":
             return sorted(values, key=shooting_order)
-        if sort == "technical":
-            return sorted(values, key=lambda r: -(technical(r) or 0))
         if sort == "sharpness":
             return sorted(values, key=lambda r: -r.get("analysis", {}).get("sharpness", 0))
         if sort == "issues":

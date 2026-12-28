@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, accel, afpoint, afsharp, iedt, installer, theme
+from . import __version__, accel, afpoint, afsharp, appearance, iedt, installer, theme
 from .advice import CATEGORIES, CATEGORY_MARKS
 from .compare import MAX_PANELS, ComparePage
 from .composition import EXPLAIN as COMPOSITION_EXPLAIN
@@ -49,7 +49,6 @@ from .glass import supported as glass_supported
 from .i18n import LANGUAGES, SYSTEM, current, resolve, say, tr
 from .icons import icon
 from .inspector import Inspector
-from .judging import judge
 from .library import FLAG_NAMES, SORTS, Filters, Library, Section, effective_subject, flagged, view_title
 from .models import MARKS, from_record
 from .review import technical
@@ -176,6 +175,7 @@ class MainWindow(QMainWindow):
         self._shortcuts()
         self._restore()
         self.judging_button.setChecked(bool(self.store.get_setting("judging", False)))
+        self.set_judging(self.judging_button.isChecked())  # usability is shown either way
         if MACOS:
             # macOS gives first focus to a text field, so 1/2/3 would type into the search
             # box of a freshly opened window instead of marking photos.
@@ -386,7 +386,7 @@ class MainWindow(QMainWindow):
             row.addSpacing(6)
 
         self.judging_button = tool_button(
-            "gauge", tr("双轨评分：①能不能用（交付状态与修正建议）②好不好（六项作品分，按照片评价标准试行稿 1.0）"),
+            "gauge", tr("显示技术评分：按赛事评审项目和画质研究，从焦点、光色、完整性和构图四项评价照片。可用度始终显示，不受此开关影响。"),
             checkable=True,
         )
         self.judging_button.toggled.connect(self.set_judging)
@@ -1117,6 +1117,7 @@ class MainWindow(QMainWindow):
             shown = [panel for panel in self.panels if panel.record["id"] in changed]
             for panel in shown:
                 self.compare.apply_overlay(panel)
+            self.compare.refresh_badges()
             if self.compare.active_panel in shown:
                 self._compare_active_changed()
         # Large libraries take longer to lay out: keep this below about 5% of the time.
@@ -1138,7 +1139,7 @@ class MainWindow(QMainWindow):
 
         def work(signals):
             store = Store(directory)
-            updates, layouts, errors, skipped, focus, patches = {}, {}, [], 0, {}, {}
+            updates, layouts, looks, errors, skipped, focus, patches = {}, {}, {}, [], 0, {}, {}
             recognizer = None
             model_error = ""
             try:
@@ -1178,7 +1179,10 @@ class MainWindow(QMainWindow):
                                 patches[record["id"]] = afsharp.from_original(full, point)
                             # The composition is read from the subject, so it follows it.
                             layouts[record["id"]] = compose(decoded.image, subject)
-                            store.save_fields(record["id"], {"composition": layouts[record["id"]]})
+                            looks[record["id"]] = appearance.from_thumbnail(record.get("thumbnail"), subject)
+                            store.save_fields(record["id"], {
+                                "composition": layouts[record["id"]], "appearance": looks[record["id"]],
+                            })
                         except Exception as exc:
                             subject = {
                                 "primary": "待确认", "action": "", "labels": [], "detections": [],
@@ -1190,7 +1194,7 @@ class MainWindow(QMainWindow):
                     signals.progress.emit(number, len(records), Path(record["primary"]).name)
                 return {
                     "subjects": updates, "compositions": layouts, "errors": errors, "skipped": skipped,
-                    "af": focus, "patches": patches, "cancelled": self.cancel.is_set(),
+                    "af": focus, "patches": patches, "appearances": looks, "cancelled": self.cancel.is_set(),
                 }
             finally:
                 store.close()
@@ -1214,6 +1218,9 @@ class MainWindow(QMainWindow):
                 if self.by_id[identity].get("deferred"):  # nothing left for the background
                     self.by_id[identity]["deferred"] = False
                     self.store.save_fields(identity, {"deferred": False})
+        for identity, look in result.get("appearances", {}).items():
+            if identity in self.by_id:
+                self.by_id[identity]["appearance"] = look
         self.errors.extend(result["errors"])
         self._update_errors()
         self.set_busy(False)
@@ -1920,21 +1927,23 @@ class MainWindow(QMainWindow):
         self._after_annotation()
         self.inspector.show_records(self.inspector.records, record)
 
-    # ----- dual-track judgement ---------------------------------------------------------------
+    # ----- scores -----------------------------------------------------------------------------
     def set_judging(self, shown: bool):
-        """Show state and work score on tiles and in the inspector (judging.py); remembered."""
+        """Show the technical score beside the usability, which is always there (judging.py); remembered."""
         self.store.set_setting("judging", bool(shown))
         genre = self.store.get_setting("judging_genre", "")
         self.inspector.judging, self.inspector.genre = bool(shown), genre
+        self.inspector.scores = self.gallery.judge = self.compare.judge = self.library.scores
+        self.gallery.show_technical = self.compare.show_technical = bool(shown)
         self.library.judging_genre = genre
-        self.gallery.judge = (lambda record: judge(record, self.library.judging_genre)) if shown else None
+        self.compare.refresh_badges()
         self.gallery.viewport().update()
         self._show_inspector_again()
 
     def set_judging_genre(self, genre: str):
         self.store.set_setting("judging_genre", genre)
         self.set_judging(self.judging_button.isChecked())
-        if self.filters.sort == "score":
+        if self.filters.sort in ("score", "usable"):
             self.refresh_gallery()
 
     def save_judgement(self, value: dict):
@@ -2260,7 +2269,10 @@ class MainWindow(QMainWindow):
                     tr("备注"): r.get("note", ""),
                     tr("星级"): r.get("rating", 0),
                     tr("自定义标签"): r.get("tags", ""),
-                    tr("技术参考分"): technical(r),
+                    tr("可用度"): self.library.scores(r)["usability"],
+                    tr("可用结论"): say(self.library.scores(r)["usable"]),
+                    tr("技术评分"): self.library.scores(r)["technical"],
+                    tr("初筛参考分"): technical(r),
                     tr("质量提示"): " | ".join(say(FLAG_NAMES[k]) for k in flagged(r)),
                     tr("分析来源"): say(r.get("source", "")),
                     tr("清晰度"): r.get("analysis", {}).get("sharpness", ""),

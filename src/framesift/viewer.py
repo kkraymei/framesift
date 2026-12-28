@@ -611,6 +611,9 @@ class PhotoPanel(QFrame):
         row.addWidget(self.role)
         self.kind = label(record["kind"], "caption")
         row.addWidget(self.kind)
+        self.score = label("", "caption")
+        self.score.hide()
+        row.addWidget(self.score)
         self.badge = _Badge()
         row.addWidget(self.badge)
         layout.addWidget(heading)
@@ -625,6 +628,10 @@ class PhotoPanel(QFrame):
 
     def refresh(self):
         self.badge.set_state(self.record.get("mark", ""), self.record.get("rating", 0))
+
+    def set_score(self, text: str):
+        self.score.setText(text)
+        self.score.setVisible(bool(text))
 
     def set_number(self, number: int):
         self.number.setText(str(number))

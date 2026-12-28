@@ -27,6 +27,7 @@ from .decoder import decode_asset, rawpy
 from .desktop import MACOS, keys
 from .i18n import say, tr
 from .icons import paint_icon
+from .judging import technical_label, usability_label
 from .library import FLAG_NAMES
 from .models import from_record
 from .review import evidence
@@ -206,6 +207,8 @@ class ComparePage(QWidget):
         self.review_ids: list[str] = []
         self.context_title = ""
         self.has_groups = False
+        self.judge = None  # set by the window: record -> judging.judge() result
+        self.show_technical = False
         self.candidate: str | None = None
         self.next_step = "keep"  # what Return does: "keep" or "advance"
         layout = QVBoxLayout(self)
@@ -477,6 +480,7 @@ class ComparePage(QWidget):
             panel = PhotoPanel(record)
             panel.candidate = record["id"] == candidate
             panel.set_number(index + 1 if len(self.context_ids) > 1 else 0)
+            self._score_panel(panel)
             self.panel_grid.addWidget(panel, index // columns, index % columns)
             panel.activated.connect(self.activate_panel)
             panel.regionSelected.connect(self.analyze_region)
@@ -546,9 +550,19 @@ class ComparePage(QWidget):
             index = (self.panels.index(self.active_panel) + step) % len(self.panels)
             self.activate_panel(self.panels[index])
 
+    def _score_panel(self, panel: PhotoPanel):
+        result = self.judge(panel.record) if self.judge and not panel.record.get("error") else None
+        text = ""
+        if result and result["usability"] is not None:
+            text = tr("可用 {0}", usability_label(result))
+            if self.show_technical and result["technical"] is not None:
+                text += " · " + tr("技术 {0}", technical_label(result))
+        panel.set_score(text)
+
     def refresh_badges(self):
         for panel in self.panels:
             panel.refresh()
+            self._score_panel(panel)
         self.filmstrip.viewport().update()
 
     # ----- loading ---------------------------------------------------------------------------

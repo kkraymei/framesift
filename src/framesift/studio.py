@@ -190,7 +190,7 @@ class Studio(QDialog):
         layout.addLayout(tuning)
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels(
-            [tr("照片"), tr("分组 / 差异"), tr("技术分"), tr("人脸"), tr("占比 / 主轴"), tr("星级 / 标记"), tr("复核提示"), tr("自定义标签")]
+            [tr("照片"), tr("分组 / 差异"), tr("初筛分"), tr("人脸"), tr("占比 / 主轴"), tr("星级 / 标记"), tr("复核提示"), tr("自定义标签")]
         )
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)

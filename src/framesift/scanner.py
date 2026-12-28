@@ -25,7 +25,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
-from . import accel, afpoint, afsharp, composition, embedding
+from . import accel, afpoint, afsharp, appearance, composition, embedding
 from .analysis import analyze
 from .decoder import Original, decode_asset
 from .discovery import discover
@@ -157,6 +157,8 @@ def _analyse(
             warnings=decoded.warnings,
             pixel_digest=digest,
             deferred=defer,
+            # Always read from the thumbnail, so a library completed later gets the same values.
+            appearance={} if defer else appearance.from_thumbnail(thumbnail, subject),
             error=None,
         )
         if patch is not None:
@@ -183,7 +185,7 @@ def _analyse(
 def _refresh(
     asset: Asset, recognizer: _Recognizer | None, embedder: _Embedder | None, metadata: dict | None = None,
     subject: dict | None = None, compose: bool = False, af: dict | None = None, patch: bool = False,
-    mode: str = "balanced",
+    mode: str = "balanced", thumbnail: str = "",
 ) -> dict:
     """Bring a cached record's subject, composition and/or grouping features up to date from
     one decode. ``subject`` is the cached subject, used for the composition when the subject
@@ -194,7 +196,8 @@ def _refresh(
     note and leaves features, native AF patch and composition absent. ``patch`` measures the
     1:1 AF neighbourhood: alone it skips the preview, and with the recognizer it reuses a
     full decode that small-face review already made; its own read failure is recorded in
-    the patch, as in a fresh scan."""
+    the patch, as in a fresh scan. With ``thumbnail``, the photo's appearance is measured on
+    that stored file."""
     updates: dict = {}
     original = None
     decoded = None
@@ -231,16 +234,18 @@ def _refresh(
         features = embedder.embed(decoded.image)
         if features is not None:
             updates["embedding"] = features
+    if thumbnail:
+        updates["appearance"] = appearance.from_thumbnail(thumbnail, updates.get("subject", subject))
     return updates
 
 
-def _stale(record: dict, recognize) -> tuple[bool, bool, bool]:
-    """Whether a record's (subject, composition, native AF patch) must be analysed."""
+def _stale(record: dict, recognize) -> tuple[bool, bool, bool, bool]:
+    """Whether a record's (subject, composition, native AF patch, appearance) must be analysed."""
     subject = bool(recognize) and (record.get("subject") or {}).get("version") != VERSION
     # A new subject moves what the composition is read from, so it is redone too.
     layout = subject or (record.get("composition") or {}).get("version") != composition.VERSION
     patch = bool((record.get("af") or {}).get("point")) and not afsharp.current(record)
-    return subject, layout, patch
+    return subject, layout, patch, subject or not appearance.current(record)
 
 
 def _done(value) -> Future:
@@ -330,18 +335,19 @@ def scan(
                     cached["af"] = afpoint.safe_analyse(asset)
                     store.save_fields(asset.id, {"af": cached["af"]})
                 stale_features = embedder and not embedder.error and not embedding.current(cached)
-                stale_subject, stale_layout, stale_patch = _stale(cached, recognize)
-                waiting = defer and (stale_subject or stale_layout or stale_patch)
+                stale_subject, stale_layout, stale_patch, stale_look = _stale(cached, recognize)
+                waiting = defer and (stale_subject or stale_layout or stale_patch or stale_look)
                 if waiting:
-                    stale_subject = stale_layout = stale_patch = False
+                    stale_subject = stale_layout = stale_patch = stale_look = False
                 if bool(cached.get("deferred")) != waiting:
                     cached["deferred"] = waiting
                     store.save_fields(asset.id, {"deferred": waiting})
-                if stale_subject or stale_features or stale_layout or stale_patch:
+                if stale_subject or stale_features or stale_layout or stale_patch or stale_look:
                     future = pool.submit(
                         _refresh, asset, recognizer if stale_subject else None,
                         embedder if stale_features else None, cached.get("metadata") or {},
                         cached.get("subject") or {}, stale_layout, cached.get("af") or {}, stale_patch, mode,
+                        cached["thumbnail"] if stale_look else "",
                     )
                     pending.append((asset, fingerprint, "refresh", future))
                     cached_by_future[future] = cached
@@ -438,12 +444,12 @@ def complete(
         asset = from_record(record)
         if cancel.is_set() or not asset.primary.is_file():
             return None
-        subject, layout, patch = _stale(record, recognize)
+        subject, layout, patch, look = _stale(record, recognize)
         fields: dict = {}
-        if subject or layout or patch:
+        if subject or layout or patch or look:
             fields = _refresh(
                 asset, recognizer if subject else None, None, record.get("metadata") or {}, record.get("subject") or {},
-                layout, record.get("af") or {}, patch, mode,
+                layout, record.get("af") or {}, patch, mode, record.get("thumbnail", "") if look else "",
             )
             if not asset.primary.is_file():
                 return None
