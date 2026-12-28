@@ -200,15 +200,6 @@ def raw_only(record: dict) -> bool:
     return Path(record["primary"]).suffix.lower() in RAW_EXTENSIONS
 
 
-def new_folder(parent: Path, name: str) -> Path:
-    """The first free name in ``parent``, so every export gets a folder of its own."""
-    folder, number = parent / name, 1
-    while folder.exists() or folder.is_symlink():
-        number += 1
-        folder = parent / f"{name} ({number})"
-    return folder
-
-
 def export_heic_copies(
     records: list[dict],
     source_root: Path,

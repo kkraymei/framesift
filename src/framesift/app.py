@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, afpoint, afsharp, installer, theme
+from . import __version__, afpoint, afsharp, iedt, installer, theme
 from .advice import CATEGORIES, CATEGORY_MARKS
 from .compare import MAX_PANELS, ComparePage
 from .composition import EXPLAIN as COMPOSITION_EXPLAIN
@@ -56,7 +56,7 @@ from .scanner import rescan_share, scan
 from .settings import HelpDialog, SettingsDialog
 from .sidebar import Sidebar
 from .similarity import group_similar
-from .storage import Store
+from .storage import Store, new_folder
 from .subjects import VERSION, SubjectRecognizer
 from .thumbcache import ThumbnailCache
 from .update_dialog import UpdateDialog
@@ -378,6 +378,8 @@ class MainWindow(QMainWindow):
         export_menu.addAction(tr("导出选择清单（CSV／JSON）…"), self.export_results)
         export_menu.addAction(tr("导出评分副本（RAW＋XMP／JPEG）…"), self.export_ratings)
         export_menu.addAction(tr("导出 HEIC 副本…"), self.export_heic)
+        if sys.platform == "win32":  # IEDT drives the Windows version of Sony's Edit
+            export_menu.addAction(tr("用索尼 Edit 显影 RAW…"), self.export_iedt)
         export_menu.addSeparator()
         export_menu.addAction(tr("转换其他照片为 HEIC…"), lambda: self.open_converter())
         self.export_button.setMenu(export_menu)
@@ -1831,6 +1833,9 @@ class MainWindow(QMainWindow):
         split.setEnabled(any(self.library.group_of(i) is not None for i in ids))
         menu.addSeparator()
         menu.addAction(tr("导出 HEIC 副本…"), self.export_heic).setEnabled(not self.busy)
+        if sys.platform == "win32" and any(iedt.sony_raw(self.by_id[i]) for i in ids):
+            develop = menu.addAction(tr("用索尼 Edit 显影 RAW…"), lambda: self.export_iedt(selected=True))
+            develop.setEnabled(not self.busy)
         reveal = menu.addAction(self._reveal_text(), lambda: self.reveal(self.by_id[ids[0]]))
         reveal.setEnabled(count == 1)
         menu.exec(position)
@@ -1898,7 +1903,7 @@ class MainWindow(QMainWindow):
         if not self.root or not self.records or self.busy:
             return
         try:
-            from .heic import export_heic_copies, new_folder
+            from .heic import export_heic_copies
             from .heic_dialog import HeicDialog
         except ImportError:
             alert(self, tr("无法导出"), tr("未安装 HEIC 支持。请安装 pillow-heif。"))
@@ -1949,6 +1954,100 @@ class MainWindow(QMainWindow):
             ),
             done,
             True,
+        )
+
+    def export_iedt(self, *, selected: bool = False):
+        """Develop RAW files with Sony's Edit: choose, prepare a plan, show it, and run it if agreed."""
+        if not self.root or not self.records or self.busy:
+            return
+        from .iedt_dialog import IedtDialog
+
+        dialog = IedtDialog(self, selected)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        records = [dict(r) for r in dialog.records()]
+        program, recipe, form = dialog.program, dialog.recipe.currentData(), dialog.form.currentData()
+        settings = f"{dialog.recipe.currentText()} · {'JPEG' if form == 'jpg' else 'TIFF'}"
+        dialog.deleteLater()
+        if not accepted:
+            return
+        parent = QFileDialog.getExistingDirectory(self, tr("选择输出位置：将在其中新建“FrameSift RAW”文件夹"))
+        if not parent:
+            return
+        target, root = new_folder(Path(parent), "FrameSift RAW"), self.root
+        try:
+            self.store.assert_export_safe(target)
+        except ValueError as exc:
+            alert(self, tr("无法导出"), say(str(exc)))
+            return
+        self.cancel.clear()
+
+        def start(text, work, done):
+            def guarded(signals):
+                try:
+                    return work(signals)
+                except iedt.IedtError as error:
+                    return error
+
+            def finished(result):
+                self.set_busy(False)
+                if isinstance(result, iedt.IedtError):
+                    self.notify(tr("没有导出任何照片。"))
+                    if not self.closing:
+                        alert(self, tr("无法显影"), str(result))
+                else:
+                    done(result)
+
+            self.set_busy(True, text)
+            self._submit(guarded, finished, True)
+
+        def prepared(plan):
+            if plan is None or self.closing or self.cancel.is_set():
+                if plan is not None:
+                    iedt.discard(plan)
+                self.notify(tr("没有导出任何照片。"))
+                return
+            lines = [
+                tr("照片：{0} 张 ARW", len(plan.names)), tr("设置：{0}", settings), tr("输出：{0}", target),
+                tr("预计最多占用 {0:.1f} GB，可用 {1:.1f} GB", plan.need / 1e9, plan.free / 1e9),
+            ]
+            if plan.damaged:
+                lines.append(tr("{0} 张 RAW 不完整，会失败", plan.damaged))
+            if plan.failed:
+                lines.append(tr("{0} 张无法读取，已跳过", len(plan.failed)))
+            # This is the approval IEDT asks for: it covers this plan only, and the plan runs once.
+            if not confirm(self, tr("开始用索尼 Edit 显影？"), "\n".join(lines), tr("开始显影"), tr("取消")):
+                iedt.discard(plan)
+                self.notify(tr("没有导出任何照片。"))
+                return
+            self.notify(tr("索尼 Edit 正在后台显影，请不要打开 Edit；原片只读…"))
+            start(tr("正在显影 RAW…"), lambda signals: iedt.develop(plan, self.cancel.is_set, signals.progress.emit), developed)
+
+        def developed(report):
+            count = report["developed"]
+            self.notify(tr("已显影 {0} 张 RAW：{1}", count, target) if count else tr("没有导出任何照片。"))
+            if self.closing:
+                return
+            lines = [tr("输出：{0}", target) if count else tr("没有导出任何照片。")]
+            if count:
+                lines.append(tr("已显影 {0} 张", count))
+            if report["plain"]:
+                lines.append(tr("{0} 张的相机不支持所选外观，已沿用相机设置", report["plain"]))
+            if report["error"]:
+                lines.append(tr("提前停止：{0}", report["error"]))
+            if report["failed"]:
+                lines.append(tr("失败 {0} 张", len(report["failed"])))
+                lines += [f"{name}: {reason}" for name, reason in report["failed"][:10]]
+            stopped = report["cancelled"] or report["error"]
+            title = tr("显影已停止") if stopped else tr("RAW 显影完成") if count else tr("无法显影")
+            alert(self, title, "\n".join(lines))
+
+        self.notify(tr("正在准备显影；原片只读…"))
+        start(
+            tr("正在准备显影…"),
+            lambda signals: iedt.prepare(
+                program, records, root, target, form, recipe, self.cancel.is_set, signals.progress.emit
+            ),
+            prepared,
         )
 
     def open_converter(self, paths: list[Path] | None = None):

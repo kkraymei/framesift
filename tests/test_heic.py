@@ -23,9 +23,9 @@ from test_ui import drain, make_scene
 from framesift import app as app_module
 from framesift import heic, heic_quant, i18n
 from framesift.app import MainWindow
-from framesift.heic import SIZES, convert, export_heic_copies, new_folder, plan_outputs, tile_size
+from framesift.heic import SIZES, convert, export_heic_copies, plan_outputs, tile_size
 from framesift.heic_dialog import HeicDialog
-from framesift.storage import Store
+from framesift.storage import Store, new_folder
 
 ORIENTATION, MODEL, EXIF_IFD, TAKEN = 0x0112, 0x0110, 0x8769, 0x9003
 RED, GREEN, BLUE = (200, 30, 30), (30, 200, 30), (30, 30, 200)

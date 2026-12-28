@@ -136,6 +136,13 @@ Remove-Item Env:FRAMESIFT_LITE
 - 每次导出都新建文件夹并保留子文件夹结构，不覆盖任何文件。同名的 `a.jpg` 和 `a.png` 输出为 `a.HEIC` 和 `a (2).HEIC`。
 - RAW＋JPEG 使用其中的 JPEG；只有 RAW 的照片会跳过。已是 HEIC 的照片按实际大小导出时直接复制，不重新编码。
 
+**用索尼 Edit 显影 RAW**（Windows）　选片后直接得到索尼原厂色彩的成片。需要安装索尼 Imaging Edge Desktop 和 [IEDT](https://github.com/kkraymei/sony-imaging-edge-cli)；`sony-imaging-edge-cli` 文件夹与本项目并列时自动找到，其他位置在窗口中选择 `iedt.exe`。
+
+- 从导出菜单或照片右键菜单打开。显影设置可沿用相机设置、选一种创意外观（ST、PT、FL 等），或使用 Edit 保存的设置 XML；输出 JPEG 或 16 位 TIFF。只处理 ARW，RAW＋JPEG 使用其中的 ARW。
+- 开始前会列出张数、设置、占用空间和不完整的 RAW，点“开始显影”才执行。这次确认只对应这一份 IEDT 计划，执行一次即作废。
+- 照片先复制到输出文件夹内的临时目录，完成后自动清理。成片存入新建的“FrameSift RAW”文件夹并保留子文件夹结构。
+- Edit 在后台运行，期间不要打开 Edit。取消时会先完成当前照片。相机不支持所选外观时沿用相机设置，并在结果中注明。
+
 **转换为 HEIC**　转换任意照片，不需要先扫描照片库。从导出菜单的“转换其他照片为 HEIC”或起始页打开，也可以把多张照片拖到程序图标上。
 
 - 拖入照片或文件夹（自动包含子文件夹），支持 JPG、PNG、TIFF、BMP、WebP 和 GIF。

@@ -56,6 +56,15 @@ def inside(path: Path, root: Path) -> bool:
     return False
 
 
+def new_folder(parent: Path, name: str) -> Path:
+    """The first free name in ``parent``, so every export gets a folder of its own."""
+    folder, number = parent / name, 1
+    while folder.exists() or folder.is_symlink():
+        number += 1
+        folder = parent / f"{name} ({number})"
+    return folder
+
+
 def data_directory() -> Path:
     override = os.environ.get("FRAMESIFT_DATA_DIR")
     return Path(override).resolve() if override else user_data_path("FrameSift", "FrameSift").resolve()
