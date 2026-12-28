@@ -1,5 +1,8 @@
 """Small-face eye analysis on the original image, with a fake detector and mesh."""
 
+import shutil
+import threading
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -88,3 +91,15 @@ def test_original_loaded_once_for_several_faces(scene, monkeypatch):
     loads = []
     found = review.faces(rgb, full=lambda: loads.append(1) or Image.new("RGB", (800, 800)))
     assert [f["state"] for f in found] == ["疑似闭眼", "遮挡或角度待查"] and loads == [1]
+
+
+def test_face_model_loads_from_a_folder_with_a_chinese_name(tmp_path, monkeypatch):
+    if not (review.MODELS / "yunet.onnx").is_file():
+        pytest.skip("models are not bundled")
+    folder = tmp_path / "软件"
+    folder.mkdir()
+    shutil.copy(review.MODELS / "yunet.onnx", folder)
+    monkeypatch.setattr(review, "MODELS", folder)
+    monkeypatch.setattr(review, "_local", threading.local())
+    assert review.faces(np.full((64, 64, 3), 128, np.uint8)) == []
+    assert review._local.detector is not None

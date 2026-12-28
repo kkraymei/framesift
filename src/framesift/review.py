@@ -378,7 +378,9 @@ def faces(rgb, full=None):
     if min(w, h) < 32:
         return []
     if not hasattr(_local, "detector"):
-        _local.detector = cv2.FaceDetectorYN.create(str(MODELS / "yunet.onnx"), "", (w, h), 0.72)
+        # Read here, not by OpenCV, which cannot open paths with Chinese characters on Windows.
+        model = np.fromfile(MODELS / "yunet.onnx", np.uint8)
+        _local.detector = cv2.FaceDetectorYN.create("onnx", model, np.empty(0, np.uint8), (w, h), 0.72)
     detector = _local.detector
     detector.setInputSize((w, h))
     _, boxes = detector.detect(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
