@@ -71,19 +71,19 @@ class UpdateDialog(QDialog):
             "checking": tr("正在检查更新…"),
             "current": tr("已是最新版本"),
             "available": tr("有新版本 {0}", version),
-            "downloading": tr("正在下载 FrameSift {0}", version),
+            "downloading": tr("正在下载 FrameShift {0}", version),
             "preparing": tr("正在校验和解压…"),
-            "ready": tr("FrameSift {0} 已准备好", version),
+            "ready": tr("FrameShift {0} 已准备好", version),
             "installing": tr("正在启动新版本…"),
         }[state])
         self.detail.setText({
             "available": tr("当前版本 {0}。", __version__)
             + (tr("下载大小 {0}。", megabytes(release.size)) if found and release.size else ""),
-            "downloading": tr("{0}，共 {1}。可以继续使用 FrameSift。", megabytes(updater.received), megabytes(release.size))
+            "downloading": tr("{0}，共 {1}。可以继续使用 FrameShift。", megabytes(updater.received), megabytes(release.size))
             if found else "",
-            "preparing": tr("可以继续使用 FrameSift。"),
-            "ready": tr("安装时 FrameSift 会关闭，完成后自动重新打开。标记、评分和设置都会保留。"),
-            "installing": tr("首次启动可能需要一些时间，FrameSift 随后会自动关闭并重新打开。"),
+            "preparing": tr("可以继续使用 FrameShift。"),
+            "ready": tr("安装时 FrameShift 会关闭，完成后自动重新打开。标记、评分和设置都会保留。"),
+            "installing": tr("首次启动可能需要一些时间，FrameShift 随后会自动关闭并重新打开。"),
         }.get(state, tr("当前版本 {0}。", __version__)))
         if found and self._shown_notes != release:
             self._shown_notes = release

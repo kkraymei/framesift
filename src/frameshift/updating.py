@@ -1,6 +1,6 @@
 """Find and download new releases from the project's GitHub page.
 
-This is the only part of FrameSift that uses the network. A check asks GitHub for the latest
+This is the only part of FrameShift that uses the network. A check asks GitHub for the latest
 release and sends nothing about the user, the computer or the photos. Nothing is downloaded
 or installed without a click. A download is used only if its SHA-256 matches the one GitHub
 published for that file. installer.py replaces the program.
@@ -24,8 +24,8 @@ from .i18n import current
 from .installer import newer, version_key
 from .workers import Job
 
-PROJECT = "https://github.com/kkraymei/framesift"
-LATEST = "https://api.github.com/repos/kkraymei/framesift/releases/latest"
+PROJECT = "https://github.com/kkraymei/frameshift"
+LATEST = "https://api.github.com/repos/kkraymei/frameshift/releases/latest"
 DOWNLOADS = f"{PROJECT}/releases/download/"
 CHECK_TIMEOUT = 20_000  # ms without any data
 DOWNLOAD_TIMEOUT = 45_000
@@ -160,7 +160,7 @@ class Updater(QObject):
             QNetworkProxyFactory.setUseSystemConfiguration(True)
             self._network = QNetworkAccessManager(self)
         request = QNetworkRequest(QUrl(url))
-        request.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader, "FrameSift")  # GitHub requires one
+        request.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader, "FrameShift")  # GitHub requires one
         request.setTransferTimeout(timeout)
         return request
 
@@ -218,7 +218,7 @@ class Updater(QObject):
         release, part = self.release, self._part
         try:
             if not self._acquire():
-                self._set("available", "另一个 FrameSift 正在下载或安装更新。")
+                self._set("available", "另一个 FrameShift 正在下载或安装更新。")
                 return
             for other in self.directory.glob("*.part"):
                 if other != part:

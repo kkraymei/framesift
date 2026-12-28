@@ -33,7 +33,7 @@ from . import __version__
 
 OPTION = "--install-update"
 MACOS = sys.platform == "darwin"
-NEW, OLD = ".framesift-new", ".framesift-old"  # beside the program, only while it is replaced
+NEW, OLD = ".frameshift-new", ".frameshift-old"  # beside the program, only while it is replaced
 PLAN, READY, RESULT, UNPACKED = "plan.json", "ready", "result.json", "unpacked"
 EXIT_TIMEOUT = 120.0  # seconds for the previous version to close
 RENAME_TIMEOUT = 10.0  # virus scanners may hold fresh files for a moment
@@ -70,8 +70,8 @@ def program() -> Path | None:
 
 def executable(installed: Path) -> Path:
     if installed.suffix == ".app":
-        return installed / "Contents" / "MacOS" / "framesift"
-    return installed / ("framesift.exe" if sys.platform == "win32" else "framesift")
+        return installed / "Contents" / "MacOS" / "frameshift"
+    return installed / ("frameshift.exe" if sys.platform == "win32" else "frameshift")
 
 
 def holder(installed: Path) -> Path:
@@ -83,7 +83,7 @@ def asset_name() -> str | None:
     """The release file for this computer, as named by .github/workflows/build.yml."""
     system = {"win32": "windows", "darwin": "macos", "linux": "linux"}.get(sys.platform)
     machine = {"amd64": "X64", "x86_64": "X64", "arm64": "ARM64", "aarch64": "ARM64"}.get(platform.machine().lower())
-    return f"framesift-{system}-{machine}.zip" if system and machine else None
+    return f"frameshift-{system}-{machine}.zip" if system and machine else None
 
 
 def obstacle(installed: Path | None) -> str:
@@ -93,7 +93,7 @@ def obstacle(installed: Path | None) -> str:
     if not (Path(__file__).parent / "resources" / "models" / "detect.onnx").is_file():
         return "当前是不含模型的精简版，请到下载页面手动更新。"
     # Creating a folder is the only reliable test: os.access ignores Windows permissions.
-    probe = holder(installed) / f".framesift-check-{os.getpid()}"
+    probe = holder(installed) / f".frameshift-check-{os.getpid()}"
     try:
         probe.mkdir()
         probe.rmdir()
@@ -129,7 +129,7 @@ def unpack(archive: Path, folder: Path, cancel: threading.Event) -> Path:
             subprocess.run(["ditto", "-x", "-k", str(archive), str(folder)], check=True, capture_output=True)
         else:
             _unpack(bundle, entries, folder, cancel)
-    source = folder / ("FrameSift.app" if MACOS else "framesift")
+    source = folder / ("FrameShift.app" if MACOS else "frameshift")
     if not executable(source).is_file():
         raise ValueError("安装包内容不完整。")
     if MACOS:
@@ -350,13 +350,13 @@ def install(plan_path: Path, source: Path) -> str:
     wait = _exit_waiter(plan["pid"])
     _write(directory / READY, {"version": __version__})
     if not wait(EXIT_TIMEOUT):
-        return "旧版本没有退出，更新已取消。请关闭 FrameSift 后重试。"
+        return "旧版本没有退出，更新已取消。请关闭 FrameShift 后重试。"
     error = ""
     try:
         replace(source, installed)
     except PermissionError:
         traceback.print_exc()
-        error = "程序文件正在使用中，可能还有另一个 FrameSift 在运行。"
+        error = "程序文件正在使用中，可能还有另一个 FrameShift 在运行。"
     except Exception as exc:
         traceback.print_exc()
         error = str(exc) or type(exc).__name__
@@ -383,15 +383,15 @@ def main(plan_path: Path) -> int:
     if source is None:
         raise SystemExit(f"{OPTION} needs a packaged build")
     application = QApplication(sys.argv[:1])
-    application.setApplicationName("FrameSift")
+    application.setApplicationName("FrameShift")
     application.setQuitOnLastWindowClosed(False)
     theme.install(application)
     window = QWidget(None, Qt.WindowType.CustomizeWindowHint | Qt.WindowType.WindowTitleHint)
-    window.setWindowTitle("FrameSift")
+    window.setWindowTitle("FrameShift")
     layout = QVBoxLayout(window)
     layout.setContentsMargins(24, 20, 24, 22)
     layout.setSpacing(12)
-    layout.addWidget(label(tr("正在更新到 FrameSift {0}，完成后会自动打开…", __version__)))
+    layout.addWidget(label(tr("正在更新到 FrameShift {0}，完成后会自动打开…", __version__)))
     bar = QProgressBar()
     bar.setTextVisible(False)
     bar.setRange(0, 0)

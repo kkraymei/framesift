@@ -10,17 +10,17 @@ import pytest
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QMenu, QTableWidget, QWidget
 from test_ui import drain, make_scene
 
-import framesift
-from framesift import i18n
-from framesift.app import MainWindow, reopen
-from framesift.english import CATALOG
-from framesift.settings import HelpDialog, SettingsDialog
-from framesift.storage import Store
-from framesift.studio import Studio
+import frameshift
+from frameshift import i18n
+from frameshift.app import MainWindow, reopen
+from frameshift.english import CATALOG
+from frameshift.settings import HelpDialog, SettingsDialog
+from frameshift.storage import Store
+from frameshift.studio import Studio
 
 CHINESE = re.compile(r"[\u3400-\u9fff]")
 FIELD = re.compile(r"\{(\d+)[^}]*\}")
-SOURCES = sorted(Path(framesift.__file__).parent.glob("*.py"))
+SOURCES = sorted(Path(frameshift.__file__).parent.glob("*.py"))
 
 
 @pytest.fixture(scope="module")
@@ -87,11 +87,11 @@ def test_plural_and_source_language(english):
 
 def test_language_choice_order(monkeypatch):
     monkeypatch.setattr(i18n, "system_language", lambda: "en")
-    monkeypatch.setenv("FRAMESIFT_LANGUAGE", "zh")
+    monkeypatch.setenv("FRAMESHIFT_LANGUAGE", "zh")
     assert i18n.resolve(None, None) == "zh"
     assert i18n.resolve("en", "zh") == "en"
     assert i18n.resolve(None, "system") == "en"  # chosen in Settings, so it beats the variable
-    monkeypatch.delenv("FRAMESIFT_LANGUAGE")
+    monkeypatch.delenv("FRAMESHIFT_LANGUAGE")
     assert i18n.resolve(None, None) == "en"
 
 
@@ -203,7 +203,7 @@ def test_english_search_finds_composition_and_saved_data_stays_chinese(library, 
 def test_text_from_qt_follows_the_language(application, english):
     from PySide6.QtCore import QCoreApplication
 
-    from framesift.desktop import install_translation
+    from frameshift.desktop import install_translation
 
     def shown():
         return [QCoreApplication.translate(*text) for text in (

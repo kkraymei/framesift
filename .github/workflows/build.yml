@@ -33,7 +33,7 @@ jobs:
       - name: Check that the tag matches the version
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
-        run: grep -Fx "__version__ = \"${GITHUB_REF_NAME#v}\"" src/framesift/__init__.py
+        run: grep -Fx "__version__ = \"${GITHUB_REF_NAME#v}\"" src/frameshift/__init__.py
       - name: Upgrade pip
         run: python -m pip install --upgrade pip
       - name: Install Linux Qt runtime libraries
@@ -64,10 +64,10 @@ jobs:
         run: |
           python - <<'PY'
           import pathlib, subprocess, sys
-          root = pathlib.Path("dist/framesift")
-          app = root / ("framesift.exe" if sys.platform == "win32" else "framesift")
+          root = pathlib.Path("dist/frameshift")
+          app = root / ("frameshift.exe" if sys.platform == "win32" else "frameshift")
           if sys.platform == "darwin":
-              app = pathlib.Path("dist/FrameSift.app/Contents/MacOS/framesift")
+              app = pathlib.Path("dist/FrameShift.app/Contents/MacOS/frameshift")
           subprocess.run([str(app), "--smoke-test", "--data-dir", "build/smoke-data"], check=True, timeout=180)
           PY
       - name: ZIP Windows distribution
@@ -75,24 +75,24 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path release -Force | Out-Null
-          Compress-Archive -LiteralPath dist/framesift -DestinationPath "release/framesift-windows-${{ runner.arch }}.zip"
+          Compress-Archive -LiteralPath dist/frameshift -DestinationPath "release/frameshift-windows-${{ runner.arch }}.zip"
       - name: ZIP macOS application bundle
         if: runner.os == 'macOS'
         shell: bash
         run: |
           mkdir -p release
-          ditto -c -k --sequesterRsrc --keepParent dist/FrameSift.app "release/framesift-macos-${{ runner.arch }}.zip"
+          ditto -c -k --sequesterRsrc --keepParent dist/FrameShift.app "release/frameshift-macos-${{ runner.arch }}.zip"
       - name: ZIP Linux distribution
         if: runner.os == 'Linux'
         shell: bash
         run: |
           mkdir -p release
           cd dist
-          zip -r -y "../release/framesift-linux-${{ runner.arch }}.zip" framesift
+          zip -r -y "../release/frameshift-linux-${{ runner.arch }}.zip" frameshift
       - name: Upload distribution
         uses: actions/upload-artifact@v4
         with:
-          name: framesift-${{ matrix.platform }}-${{ runner.arch }}
+          name: frameshift-${{ matrix.platform }}-${{ runner.arch }}
           path: release/*.zip
           if-no-files-found: error
 
@@ -106,7 +106,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: framesift-*
+          pattern: frameshift-*
           path: release
           merge-multiple: true
       - name: Calculate SHA-256 checksums
@@ -114,7 +114,7 @@ jobs:
       - name: Attach native distributions to release
         uses: softprops/action-gh-release@v2
         with:
-          name: FrameSift ${{ github.ref_name }}
+          name: FrameShift ${{ github.ref_name }}
           body: |
             离线照片比较与选片工具，支持 RAW＋JPEG 配对、相似照片分组和本地主体分析。
 
@@ -122,7 +122,7 @@ jobs:
 
             **升级提醒** 分析版本升至 5，首次复扫将重新分析全库，请预留时间。人工标记、评分和主体修正保留。锐度提示仅供复核，不影响评分。
 
-            Windows 请完整解压 ZIP 后启动 framesift.exe，保留同目录的 _internal 文件夹。
+            Windows 请完整解压 ZIP 后启动 frameshift.exe，保留同目录的 _internal 文件夹。
             macOS 和 Linux 构建尚未经过实机验证。发行包未签名或公证。
             使用 SHA256SUMS.txt 校验下载文件。
 

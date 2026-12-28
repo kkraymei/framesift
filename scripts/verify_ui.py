@@ -16,9 +16,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from framesift import theme  # noqa: E402
-from framesift.app import MainWindow  # noqa: E402
-from framesift.storage import Store  # noqa: E402
+from frameshift import theme  # noqa: E402
+from frameshift.app import MainWindow  # noqa: E402
+from frameshift.storage import Store  # noqa: E402
 
 
 def settle(app, window, seconds=0.4, timeout=180):

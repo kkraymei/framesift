@@ -1,4 +1,4 @@
-"""Optional real-camera regression test. CI runs it when FRAMESIFT_TEST_RAW is set."""
+"""Optional real-camera regression test. CI runs it when FRAMESHIFT_TEST_RAW is set."""
 
 from __future__ import annotations
 
@@ -8,14 +8,14 @@ from pathlib import Path
 
 import pytest
 
-from framesift.decoder import decode_raw
+from frameshift.decoder import decode_raw
 
 
 def test_real_sony_raw_preview_full_and_source_integrity():
     default = Path(__file__).resolve().parents[1] / "artifacts" / "Sony-a7III.ARW"
-    path = Path(os.environ.get("FRAMESIFT_TEST_RAW", str(default)))
+    path = Path(os.environ.get("FRAMESHIFT_TEST_RAW", str(default)))
     if not path.is_file():
-        pytest.skip("No real RAW fixture supplied; set FRAMESIFT_TEST_RAW")
+        pytest.skip("No real RAW fixture supplied; set FRAMESHIFT_TEST_RAW")
     before = hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns
     preview = decode_raw(path, full=False, limit=1600)
     full = decode_raw(path, full=True, limit=1600)

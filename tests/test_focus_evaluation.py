@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from framesift import afpoint, afsharp, evaluation, subjects
-from framesift.annotation import AnnotationBook
-from framesift.models import Asset
-from framesift.storage import Store
+from frameshift import afpoint, afsharp, evaluation, subjects
+from frameshift.annotation import AnnotationBook
+from frameshift.models import Asset
+from frameshift.storage import Store
 
 ROOT = Path(__file__).resolve().parents[1]
 GOOD = [0.10, 0.10, 0.40, 0.50]
@@ -258,7 +258,7 @@ def test_evaluate_selection_decodes_read_only_and_runs_baseline_then_af_policy(t
 
 
 def load_evaluator():
-    spec = importlib.util.spec_from_file_location("framesift_evaluate_focus", ROOT / "scripts" / "evaluate_focus.py")
+    spec = importlib.util.spec_from_file_location("frameshift_evaluate_focus", ROOT / "scripts" / "evaluate_focus.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

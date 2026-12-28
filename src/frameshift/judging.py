@@ -19,7 +19,7 @@ from .advice import HARD, NOTHING, advise, burst
 from .library import flagged
 from .review import evidence
 
-STANDARD = "FrameSift 照片评价标准 · 试行稿 1.0"
+STANDARD = "FrameShift 照片评价标准 · 试行稿 1.0"
 AXES = (
     ("A", "焦点与动态", "关键部位、景深、动感"),
     ("B", "光色与成像", "层次、氛围、纹理"),

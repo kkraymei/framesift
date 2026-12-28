@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
-framesift_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-if [[ -x "$framesift_root/.venv/bin/python" ]]; then
-    framesift_python="$framesift_root/.venv/bin/python"
+frameshift_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -x "$frameshift_root/.venv/bin/python" ]]; then
+    frameshift_python="$frameshift_root/.venv/bin/python"
 else
-    framesift_python="${PYTHON:-python3}"
+    frameshift_python="${PYTHON:-python3}"
 fi
-export PYTHONPATH="$framesift_root/src${PYTHONPATH:+:$PYTHONPATH}"
-exec "$framesift_python" -m framesift "$@"
+export PYTHONPATH="$frameshift_root/src${PYTHONPATH:+:$PYTHONPATH}"
+exec "$frameshift_python" -m frameshift "$@"

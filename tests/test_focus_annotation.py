@@ -8,14 +8,14 @@ import pytest
 from PIL import Image
 from PySide6.QtWidgets import QApplication
 
-from framesift.annotation import FOCUS_STATES, AnnotationBook, outside, photo_id
-from framesift.models import Asset
+from frameshift.annotation import FOCUS_STATES, AnnotationBook, outside, photo_id
+from frameshift.models import Asset
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def load_annotator():
-    spec = importlib.util.spec_from_file_location("framesift_annotate_focus", ROOT / "scripts" / "annotate_focus.py")
+    spec = importlib.util.spec_from_file_location("frameshift_annotate_focus", ROOT / "scripts" / "annotate_focus.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

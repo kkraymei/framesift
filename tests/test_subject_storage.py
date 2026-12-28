@@ -1,7 +1,7 @@
 from PIL import Image
 
-from framesift.scanner import scan
-from framesift.storage import Store
+from frameshift.scanner import scan
+from frameshift.storage import Store
 
 
 def test_subject_cache_and_manual_override_preserve_ratings(tmp_path):

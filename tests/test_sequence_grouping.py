@@ -7,10 +7,10 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
-from framesift import embedding, scanner
-from framesift.analysis import analyze
-from framesift.similarity import SEQUENCE_WINDOW, capture_time, group_similar, similarity_floor
-from framesift.storage import Store
+from frameshift import embedding, scanner
+from frameshift.analysis import analyze
+from frameshift.similarity import SEQUENCE_WINDOW, capture_time, group_similar, similarity_floor
+from frameshift.storage import Store
 
 ARTIFACTS = Path(__file__).resolve().parents[1] / "artifacts"
 

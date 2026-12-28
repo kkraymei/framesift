@@ -4,12 +4,12 @@ import pytest
 from test_afpoint import sony_jpeg
 from test_ui import application, drain  # noqa: F401  (shared fixture and event-loop helper)
 
-from framesift import afpoint, afsharp, scanner
-from framesift import app as app_module
-from framesift.app import MainWindow
-from framesift.library import effective_subject
-from framesift.storage import Store
-from framesift.subjects import VERSION
+from frameshift import afpoint, afsharp, scanner
+from frameshift import app as app_module
+from frameshift.app import MainWindow
+from frameshift.library import effective_subject
+from frameshift.storage import Store
+from frameshift.subjects import VERSION
 
 
 def fake_subject(*, af_point=None):

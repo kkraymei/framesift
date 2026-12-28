@@ -4,7 +4,7 @@ import numpy as np
 from PySide6.QtGui import QImage
 from test_ui import application, drain, four  # noqa: F401  (shared fixtures)
 
-from framesift.viewer import (
+from frameshift.viewer import (
     OUTLINE_COLOURS,
     OUTLINE_CUT,
     Outline,

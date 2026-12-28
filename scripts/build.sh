@@ -28,36 +28,36 @@ else
     fi
 fi
 "$build_python" -c 'import sys; sys.exit(None if (3, 11) <= sys.version_info < (3, 15) else
-    f"FrameSift needs Python 3.11-3.14, found {sys.version.split()[0]}. Set PYTHON to another interpreter.")'
+    f"FrameShift needs Python 3.11-3.14, found {sys.version.split()[0]}. Set PYTHON to another interpreter.")'
 
 "$build_python" -m pip install '.[raw,heif,build]'
-"$build_python" -m PyInstaller --clean --noconfirm framesift.spec
+"$build_python" -m PyInstaller --clean --noconfirm frameshift.spec
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
-    printf '%s\n' 'Build complete. Distribute the entire dist/framesift directory.'
+    printf '%s\n' 'Build complete. Distribute the entire dist/frameshift directory.'
     exit 0
 fi
 
 # PyInstaller signs ad hoc. Apple silicon refuses to start an app with a broken signature.
-codesign --verify --deep --strict dist/FrameSift.app
-printf '%s\n' 'Build complete. Distribute dist/FrameSift.app.'
+codesign --verify --deep --strict dist/FrameShift.app
+printf '%s\n' 'Build complete. Distribute dist/FrameShift.app.'
 
 if [[ "$dmg" == 1 ]]; then
-    version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/FrameSift.app/Contents/Info.plist)"
-    image="dist/FrameSift-$version-macos-$(uname -m).dmg"
+    version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/FrameShift.app/Contents/Info.plist)"
+    image="dist/FrameShift-$version-macos-$(uname -m).dmg"
     staging="$(mktemp -d)"
     trap 'rm -rf -- "$staging"' EXIT
     mkdir "$staging/content"
-    ditto dist/FrameSift.app "$staging/content/FrameSift.app"
+    ditto dist/FrameShift.app "$staging/content/FrameShift.app"
     cp QUICKSTART.txt "$staging/content/"
     ln -s /Applications "$staging/content/Applications"
     # Do not use "hdiutil makehybrid" here: it adds Finder information to every file, which
     # breaks the app's signature. The previous image is replaced only once this one is good.
-    hdiutil create -quiet -volname FrameSift -srcfolder "$staging/content" -format UDZO "$staging/image.dmg"
+    hdiutil create -quiet -volname FrameShift -srcfolder "$staging/content" -format UDZO "$staging/image.dmg"
     mkdir "$staging/mounted"
     hdiutil attach -quiet -nobrowse -readonly -mountpoint "$staging/mounted" "$staging/image.dmg"
     signature=0
-    codesign --verify --deep --strict "$staging/mounted/FrameSift.app" || signature=$?
+    codesign --verify --deep --strict "$staging/mounted/FrameShift.app" || signature=$?
     hdiutil detach -quiet "$staging/mounted"
     if [[ "$signature" != 0 ]]; then
         printf '%s\n' 'The app inside the disk image has a broken signature.' >&2

@@ -1,4 +1,4 @@
-"""FrameSift main window: library browsing, similar groups, comparison and culling."""
+"""FrameShift main window: library browsing, similar groups, comparison and culling."""
 
 from __future__ import annotations
 
@@ -119,7 +119,7 @@ class MainWindow(QMainWindow):
         self.glass = Glass(self)
         if glass_supported():
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)  # only possible before it is shown
-        self.setWindowTitle("FrameSift")
+        self.setWindowTitle("FrameShift")
         self.resize(1480, 940)
         self.setMinimumSize(1000, 660)
         self.setAcceptDrops(True)
@@ -195,13 +195,13 @@ class MainWindow(QMainWindow):
         self.welcome = EmptyState(
             "folder",
             tr("选择照片文件夹"),
-            tr("FrameSift 在本机找出相似和连拍照片，按主体分组，便于并排比较、评分和挑选。原图始终只读。"),
+            tr("FrameShift 在本机找出相似和连拍照片，按主体分组，便于并排比较、评分和挑选。原图始终只读。"),
             tr("选择文件夹…"),
         )
         self.welcome.action.clicked.connect(self.choose_folder)
         self.welcome.set_text(
             tr("选择照片文件夹"),
-            tr("FrameSift 在本机找出相似和连拍照片，按主体分组，便于并排比较、评分和挑选。原图始终只读。"),
+            tr("FrameShift 在本机找出相似和连拍照片，按主体分组，便于并排比较、评分和挑选。原图始终只读。"),
             tr("也可以把文件夹拖到窗口中 · 支持 JPEG、HEIF、PNG、TIFF、WebP 和相机 RAW"),
         )
         self.pages.addWidget(self.welcome)
@@ -287,7 +287,7 @@ class MainWindow(QMainWindow):
         self.folder_button = tool_button("folder", keys(tr("选择照片文件夹（Ctrl+O）")))
         self.folder_button.clicked.connect(self.choose_folder)
         row.addWidget(self.folder_button)
-        self.window_title = ElidedLabel("FrameSift", "windowTitle")
+        self.window_title = ElidedLabel("FrameShift", "windowTitle")
         self.folder_label = ElidedLabel(tr("尚未选择文件夹"), "caption", Qt.TextElideMode.ElideMiddle)
         titles = QVBoxLayout()
         titles.setSpacing(0)
@@ -537,7 +537,7 @@ class MainWindow(QMainWindow):
             menu.aboutToHide.connect(lambda: [action.setEnabled(True) for action in actions])
 
         file = bar.addMenu(tr("文件"))
-        item(file, tr("关于 FrameSift"), self.show_about, role=QAction.MenuRole.AboutRole)
+        item(file, tr("关于 FrameShift"), self.show_about, role=QAction.MenuRole.AboutRole)
         item(file, tr("检查更新…"), self.check_for_updates, role=QAction.MenuRole.ApplicationSpecificRole)
         item(file, tr("设置…"), self.show_settings, "Ctrl+,", QAction.MenuRole.PreferencesRole)
         opening = item(file, tr("打开照片文件夹…"), self.choose_folder, "Ctrl+O")
@@ -705,7 +705,7 @@ class MainWindow(QMainWindow):
         self.root = root.resolve()
         self.window_title.setText(self.root.name or str(self.root))
         self.folder_label.setText(str(self.root))
-        self.setWindowTitle(self.root.name if MACOS else f"{self.root.name} — FrameSift {__version__}")
+        self.setWindowTitle(self.root.name if MACOS else f"{self.root.name} — FrameShift {__version__}")
         if MACOS:
             self.setWindowFilePath(str(self.root))  # folder icon and path menu in the title bar
         self.store.set_setting("last_root", str(self.root))
@@ -1501,12 +1501,12 @@ class MainWindow(QMainWindow):
     def export_ratings(self):
         if not self.root or not self.records or self.busy:
             return
-        parent = QFileDialog.getExistingDirectory(self, tr("选择输出位置：将在其中新建“FrameSift评分副本”目录"))
+        parent = QFileDialog.getExistingDirectory(self, tr("选择输出位置：将在其中新建“FrameShift评分副本”目录"))
         if not parent:
             return
         from .rating_export import export_rated_copies
 
-        target = Path(parent) / tr("FrameSift评分副本")
+        target = Path(parent) / tr("FrameShift评分副本")
         try:
             self.store.assert_export_safe(target)
         except ValueError as exc:
@@ -1535,7 +1535,7 @@ class MainWindow(QMainWindow):
         filename, selected_filter = QFileDialog.getSaveFileName(
             self,
             tr("导出标记与分析清单（不会复制或修改照片）"),
-            str(Path.home() / "framesift-selection.csv"),
+            str(Path.home() / "frameshift-selection.csv"),
             tr("CSV 清单 (*.csv);;JSON 清单 (*.json)"),
         )
         if filename:
@@ -1606,8 +1606,8 @@ class MainWindow(QMainWindow):
     def show_about(self):
         QMessageBox.about(
             self,
-            tr("关于 FrameSift"),
-            tr("FrameSift {0}\n\n在本机分析、只读的照片比较与选片工具。\n以 AGPL-3.0-only 发布，不提供任何担保。", __version__),
+            tr("关于 FrameShift"),
+            tr("FrameShift {0}\n\n在本机分析、只读的照片比较与选片工具。\n以 AGPL-3.0-only 发布，不提供任何担保。", __version__),
         )
 
     def show_help(self):
@@ -1631,9 +1631,9 @@ class MainWindow(QMainWindow):
         result = installer.take_result(self.updater.directory)
         if result is not None:
             if result.get("error"):
-                alert(self, tr("更新未完成"), tr("{0}\n仍在使用 FrameSift {1}。", say(result["error"]), __version__))
+                alert(self, tr("更新未完成"), tr("{0}\n仍在使用 FrameShift {1}。", say(result["error"]), __version__))
             else:
-                self.notify(tr("已更新到 FrameSift {0}。", __version__))
+                self.notify(tr("已更新到 FrameShift {0}。", __version__))
         # The version that installed this one may still be closing, so its files go later.
         QTimer.singleShot(5000, self.updater, self.updater.clean_up)
         if self.updater.installed is not None and self.store.get_setting("update_check", True):

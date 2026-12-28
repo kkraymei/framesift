@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from framesift import subjects
-from framesift.subjects import ACTIONS, SUBJECTS, VERSION, SubjectRecognizer
+from frameshift import subjects
+from frameshift.subjects import ACTIONS, SUBJECTS, VERSION, SubjectRecognizer
 
 
 def detection_output(*detections):

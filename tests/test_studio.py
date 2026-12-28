@@ -7,12 +7,12 @@ import numpy as np
 from PIL import Image
 from PySide6.QtWidgets import QApplication
 
-from framesift.app import MainWindow
-from framesift.library import clean_preview, flagged
-from framesift.review import detail, ear, enrich, heat, likeness, technical, track
-from framesift.scanner import scan
-from framesift.storage import Store
-from framesift.studio import Sheet, Studio, align, candidates, crop_sheet
+from frameshift.app import MainWindow
+from frameshift.library import clean_preview, flagged
+from frameshift.review import detail, ear, enrich, heat, likeness, technical, track
+from frameshift.scanner import scan
+from frameshift.storage import Store
+from frameshift.studio import Sheet, Studio, align, candidates, crop_sheet
 
 
 def test_track_shift_and_ambiguity():

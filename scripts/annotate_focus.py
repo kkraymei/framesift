@@ -26,10 +26,10 @@ from PySide6.QtWidgets import (  # noqa: E402
     QWidget,
 )
 
-from framesift.annotation import FOCUS_STATES, AnnotationBook  # noqa: E402
-from framesift.decoder import decode_asset  # noqa: E402
-from framesift.discovery import discover  # noqa: E402
-from framesift.models import Asset  # noqa: E402
+from frameshift.annotation import FOCUS_STATES, AnnotationBook  # noqa: E402
+from frameshift.decoder import decode_asset  # noqa: E402
+from frameshift.discovery import discover  # noqa: E402
+from frameshift.models import Asset  # noqa: E402
 
 
 def candidates(sources: list[Path], recursive: bool, limit: int) -> list[Asset]:
@@ -192,7 +192,7 @@ class Annotator(QMainWindow):
         self.book, self.assets = book, assets
         self.ids = list(book.items)
         self.index = next((i for i, identity in enumerate(self.ids) if not self._complete(book.items[identity])), 0)
-        self.setWindowTitle("FrameSift · 对焦与主体人工标注")
+        self.setWindowTitle("FrameShift · 对焦与主体人工标注")
         self.resize(1180, 820)
         root = QWidget()
         self.setCentralWidget(root)
@@ -364,7 +364,7 @@ class Annotator(QMainWindow):
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="FrameSift: 人工标注正确主体框与合焦状态（不改写原片）")
+    parser = argparse.ArgumentParser(description="FrameShift: 人工标注正确主体框与合焦状态（不改写原片）")
     parser.add_argument("--photos", type=Path, nargs="+", required=True, help="一个或多个照片目录（只读）")
     parser.add_argument("--output", type=Path, required=True, help="标注 JSON；必须在所有照片目录之外")
     parser.add_argument("--limit", type=int, default=200, help="目标总条数（已有标注会保留并计入）")
@@ -391,7 +391,7 @@ def main(argv=None) -> int:
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     application = QApplication(sys.argv[:1])
-    application.setApplicationName("FrameSift 标注")
+    application.setApplicationName("FrameShift 标注")
     window = Annotator(book, assets)
     window.show()
     code = application.exec()

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from framesift import review
+from frameshift import review
 
 
 class FakeDetector:

@@ -252,7 +252,7 @@ def scan(
         total = len(assets)
         pending: deque[tuple[Asset, str, str, Future]] = deque()
         queue = iter(assets)
-        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="framesift-scan") as pool, store.batch():
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="frameshift-scan") as pool, store.batch():
 
             def enqueue() -> bool:
                 asset = next(queue, None)

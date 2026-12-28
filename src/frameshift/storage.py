@@ -57,8 +57,8 @@ def inside(path: Path, root: Path) -> bool:
 
 
 def data_directory() -> Path:
-    override = os.environ.get("FRAMESIFT_DATA_DIR")
-    return Path(override).resolve() if override else user_data_path("FrameSift", "FrameSift").resolve()
+    override = os.environ.get("FRAMESHIFT_DATA_DIR")
+    return Path(override).resolve() if override else user_data_path("FrameShift", "FrameShift").resolve()
 
 
 def validate_separation(root: Path, directory: Path):

@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from framesift import advice, review
-from framesift.advice import advise, crop_plan, dynamic_flags
-from framesift.library import Filters, Library, clean_preview, flagged
+from frameshift import advice, review
+from frameshift.advice import advise, crop_plan, dynamic_flags
+from frameshift.library import Filters, Library, clean_preview, flagged
 
 ARTIFACTS = Path(__file__).resolve().parents[1] / "artifacts"
 
@@ -321,8 +321,8 @@ def test_library_filters_by_category_and_finds_better_frames_in_the_group():
 
 @pytest.mark.skipif(not (ARTIFACTS / "Sony-a7III.ARW").is_file(), reason="RAW sample not present")
 def test_raw_preview_reports_the_sensor_pixel_size():
-    from framesift.decoder import decode_asset
-    from framesift.models import Asset
+    from frameshift.decoder import decode_asset
+    from frameshift.models import Asset
 
     path = ARTIFACTS / "Sony-a7III.ARW"
     decoded = decode_asset(Asset((path,), path, path), mode="balanced", limit=1280)
@@ -331,7 +331,7 @@ def test_raw_preview_reports_the_sensor_pixel_size():
 
 
 def test_inspector_text_lists_categories_with_fix_and_suggestion():
-    from framesift.inspector import advice_text
+    from frameshift.inspector import advice_text
 
     item = record(["cut", "noise"], meta={"ISO": "12800"}, area=0.2,
                   review_extra={"completeness": {"main": {"sides": ["left"], "contact": 0.4}}})
@@ -345,7 +345,7 @@ def test_inspector_text_lists_categories_with_fix_and_suggestion():
 def test_refresh_adds_the_raw_pixel_size_to_old_caches(monkeypatch):
     from types import SimpleNamespace
 
-    from framesift import scanner
+    from frameshift import scanner
 
     decoded = SimpleNamespace(image=Image.new("RGB", (64, 48)), metadata={"原始像素": "9504 × 6336"})
     monkeypatch.setattr(scanner, "decode_asset", lambda asset, **kwargs: decoded)

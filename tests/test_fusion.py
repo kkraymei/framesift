@@ -2,7 +2,7 @@
 
 import pytest
 
-from framesift.fusion import MAIN_SCORE, choose_main
+from frameshift.fusion import MAIN_SCORE, choose_main
 
 
 def detection(label, score, box):

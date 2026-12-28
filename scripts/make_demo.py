@@ -17,7 +17,7 @@ def main():
     for x in range(150, 1700, 110):
         draw.rectangle((x, 830, x + 35, 1000), fill="#354e42")
         draw.ellipse((x - 28, 760, x + 70, 870), fill="#3c6251")
-    draw.text((70, 70), "SYNTHETIC TEST IMAGE / FrameSift", fill="#1e3446", font_size=40)
+    draw.text((70, 70), "SYNTHETIC TEST IMAGE / FrameShift", fill="#1e3446", font_size=40)
     image.save(folder / "01-landscape.jpg", quality=95)
     image.save(folder / "02-landscape-copy.jpg", quality=78)
     image.filter(ImageFilter.GaussianBlur(6)).save(folder / "03-landscape-soft.jpg")

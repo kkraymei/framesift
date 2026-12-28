@@ -8,9 +8,9 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw, ImageEnhance
 
-from framesift import similarity
-from framesift.analysis import analyze
-from framesift.similarity import distance, group_similar
+from frameshift import similarity
+from frameshift.analysis import analyze
+from frameshift.similarity import distance, group_similar
 
 
 def scene(seed=51):

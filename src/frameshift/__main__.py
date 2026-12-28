@@ -14,7 +14,7 @@ STOP_TICKS = 60  # further ticks allowed for the cancelled scan to wind down
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="FrameSift · offline native photo comparison")
+    parser = argparse.ArgumentParser(description="FrameShift · offline native photo comparison")
     parser.add_argument("folder", nargs="?", help="Open and scan this photo directory")
     parser.add_argument("--data-dir", type=Path, help="Keep database and caches in this separate directory")
     parser.add_argument("--smoke-test", action="store_true", help="Run a short offscreen startup check")
@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
         return installer.main(options.install_update)
     i18n.use(i18n.resolve(options.language))
     if options.data_dir:
-        os.environ["FRAMESIFT_DATA_DIR"] = str(options.data_dir.resolve())
+        os.environ["FRAMESHIFT_DATA_DIR"] = str(options.data_dir.resolve())
     if options.folder:
         from .storage import data_directory, inside
 
@@ -62,9 +62,9 @@ def main(argv: list[str] | None = None) -> int:
     from .storage import Store
 
     application = QApplication(sys.argv[:1])
-    application.setApplicationName("FrameSift")
-    application.setOrganizationName("FrameSift")
-    application.setWindowIcon(QIcon(str(Path(__file__).parent / "resources" / "framesift.png")))
+    application.setApplicationName("FrameShift")
+    application.setOrganizationName("FrameShift")
+    application.setWindowIcon(QIcon(str(Path(__file__).parent / "resources" / "frameshift.png")))
     opener = FolderOpener(application)
     theme.install(application)
     try:
@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         if options.smoke_test:
             raise
-        QMessageBox.critical(None, tr("FrameSift 无法启动"), say(str(exc)))
+        QMessageBox.critical(None, tr("FrameShift 无法启动"), say(str(exc)))
         return 1
     window.show()
 

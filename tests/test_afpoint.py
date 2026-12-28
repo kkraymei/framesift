@@ -8,11 +8,11 @@ import pytest
 from PIL import Image
 from test_ui import application, drain, four  # noqa: F401  (shared fixtures)
 
-from framesift import afpoint
-from framesift.models import Asset
-from framesift.scanner import scan
-from framesift.storage import Store
-from framesift.viewer import AF_OFF_SUBJECT, AF_ON_MAIN, AF_ON_OTHER, AF_UNKNOWN, af_marker, draw_af
+from frameshift import afpoint
+from frameshift.models import Asset
+from frameshift.scanner import scan
+from frameshift.storage import Store
+from frameshift.viewer import AF_OFF_SUBJECT, AF_ON_MAIN, AF_ON_OTHER, AF_UNKNOWN, af_marker, draw_af
 
 
 def _encipher(plain: bytes) -> bytes:

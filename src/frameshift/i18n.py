@@ -47,8 +47,8 @@ def system_language() -> str:
 
 
 def resolve(*choices: str | None) -> str:
-    """First explicit choice, then FRAMESIFT_LANGUAGE, then the system language."""
-    for choice in (*choices, os.environ.get("FRAMESIFT_LANGUAGE")):
+    """First explicit choice, then FRAMESHIFT_LANGUAGE, then the system language."""
+    for choice in (*choices, os.environ.get("FRAMESHIFT_LANGUAGE")):
         if choice == SYSTEM:
             break
         if choice in LANGUAGES:

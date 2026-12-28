@@ -3,8 +3,8 @@ from PIL import Image, ImageDraw, ImageFilter
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
-from framesift.focus import focus_mask
-from framesift.viewer import PhotoView, pil_to_qimage
+from frameshift.focus import focus_mask
+from frameshift.viewer import PhotoView, pil_to_qimage
 
 
 def fixture():
