@@ -1,12 +1,47 @@
 # FrameSift
 
-[下载发行包](https://github.com/kkraymei/framesift/releases/latest) · [快速上手](QUICKSTART.txt) · [AGPL-3.0](LICENSE)
+**从一组连拍里挑出眼睛清楚、表情自然的一张。** FrameSift 在本机把相似照片分组，每轮最多四张并排比较。放大同一处细节，留下最满意的一张，或同时保留多张。
 
-当前版本 **1.1.0**。Windows 发行包解压后运行 `framesift.exe`，保留旁边的 `_internal` 文件夹。源码用户请参阅[运行](#运行)。
+Cull bursts offline. Compare up to four frames at a time, inspect focus and expressions at full resolution, then export your picks with ratings. Your photos stay on your computer.
 
-离线、跨平台的原生桌面选片工具。在本机分组整理连拍和相似照片，复核对焦、清晰度与构图，并评分、挑选；无需上传照片，不修改原图。 使用 Python、PySide6-Essentials、Pillow、NumPy、OpenCV 和可选的 ONNX Runtime，不依赖浏览器或网络服务。
+[下载 v1.1.0 / Download](https://github.com/kkraymei/framesift/releases/tag/v1.1.0) · [快捷键](QUICKSTART.txt) · [English](#english) · [源码运行](#运行) · [分析局限](#分析局限) · [AGPL-3.0](LICENSE)
 
-Cull bursts and similar photos offline on a cross-platform desktop app. Compare focus, sharpness and composition side by side, then rate your picks without uploading or changing the originals.
+![四张连拍选片示意，第三张标记为保留。Illustrated four-frame comparison.](docs/overview.svg)
+
+## 第一次选片
+
+1. **拖入文件夹**。自动扫描连拍和相似照片，支持 RAW + JPEG 配对。后台扫描期间仍可浏览和标记。
+2. **点「开始选片」**。选中喜欢的照片，按 `Enter` 保留本轮选择，其余候选标记为忽略。想多留一张时点「也保留」。`Ctrl+Z` 可撤销，退出后可继续。
+3. **核对细节**。按 `S` 同步视图，`Z` 切到 100%，在「原始像素」中复核。按住 `Shift` 拖动框选要比较的区域。
+4. **导出结果**。导出 CSV / JSON 清单，或在新目录生成评分副本。相机 RAW 配 XMP，JPEG 只写评分元数据。另可导出 HEIC 副本。
+
+| 拍摄场景 | 如何复核 |
+| --- | --- |
+| 人像与合照 | 逐张检查人脸裁片和疑似闭眼提示。主体对齐后可交替闪烁或查看差异图 |
+| 漫展与活动 | 跨时段按服装颜色和动作找相似画面，适合比较不同场次的同一套造型 |
+| 航展 | 按时间或飞机轮廓浏览，放大主体边缘比较锐度 |
+| 索尼相机 | 支持的照片可按 `A` 查看相机记录的对焦点。Windows 可通过 [IEDT](https://github.com/kkraymei/sony-imaging-edge-cli) 和 Sony Edit 显影 ARW |
+| 构图比较 | 按 `G` 显示构图线，筛选三分法、对称、留白等类型。构图标签不会改变星级 |
+
+**选片过程只读原片。** 忽略只是标记。独立的 HEIC 转换命令有删除源文件选项，使用前请看[数据保护](#数据保护)。
+
+## 下载与运行
+
+在 [Releases](https://github.com/kkraymei/framesift/releases/latest) 选择对应的 ZIP，用 `SHA256SUMS.txt` 核对下载。macOS 和 Linux 构建尚未通过实机验证。发行包未签名或公证。
+
+| 平台 | v1.1.0 压缩包 | 启动 |
+| --- | --- | --- |
+| Windows x64 | `framesift-windows-X64.zip` | 完整解压后运行 `framesift.exe`，保留 `_internal` 文件夹 |
+| macOS Apple Silicon | `framesift-macos-ARM64.zip` | 将 `FrameSift.app` 拖入「应用程序」 |
+| Linux x64 | `framesift-linux-X64.zip` | 解压后进入 `framesift` 目录，运行 `./framesift` |
+
+## English
+
+Download the [archive for your platform](https://github.com/kkraymei/framesift/releases/latest) and extract the entire folder. The macOS and Linux builds have yet to be tested on physical machines. Windows users should keep `_internal` next to `framesift.exe`.
+
+Drag in a folder and start culling. Select a frame and press **Enter** to carry it into the next round. You can keep extras, undo with **Ctrl+Z** and resume later. Use synchronized zoom, face crops, focus peaking and aligned difference views to compare details. An AF point records the camera’s target. Check the original pixels to judge sharpness.
+
+Export a CSV or JSON list, rated JPEG copies, RAW copies with XMP sidecars, or HEIC copies. Culling never deletes originals. The separate HEIC conversion CLI can delete sources if explicitly requested. [Local model notes](src/framesift/resources/models/MODELS.md)
 
 ## 未发布的改进
 
