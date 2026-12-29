@@ -141,7 +141,7 @@ def recognize(runtime, output, image=None, pose=None, af_point=None):
 def test_public_contract_and_no_detection(runtime):
     assert SUBJECTS == ("人物", "飞机", "汽车", "动物", "其他", "待确认")
     assert ACTIONS == ("站立", "坐姿或蹲姿", "抬手", "横卧或倾斜", "动作待确认")
-    assert VERSION == "yolo11s-review-8"
+    assert VERSION == "yolo11s-review-9"
     result = recognize(runtime, detection_output())
     assert set(result) == {
         "primary", "action", "labels", "detections", "confidence", "version", "note", "main_source",
@@ -224,7 +224,7 @@ def test_weak_large_subject_cannot_overrule_confident_detection(runtime):
     assert result["primary"] == "动物"
 
 
-def test_class_aware_nms_retains_other_classes_and_separate_instances(runtime):
+def test_one_vehicle_named_twice_is_one_subject_and_separate_instances_stay(runtime):
     result = recognize(
         runtime,
         detection_output(
@@ -234,8 +234,8 @@ def test_class_aware_nms_retains_other_classes_and_separate_instances(runtime):
             (2, 0.7, (450, 450, 620, 620)),
         ),
     )
-    assert len(result["detections"]) == 3
-    assert sorted(d["score"] for d in result["detections"]) == pytest.approx([0.7, 0.85, 0.9])
+    # The car box also came back as a truck; the detector suppresses only within one class.
+    assert sorted(d["score"] for d in result["detections"]) == pytest.approx([0.7, 0.9])
     assert result["labels"] == ["汽车"]
 
 
@@ -464,6 +464,70 @@ def test_pose_follows_the_subject_selected_by_the_af_point(runtime):
     assert result["detections"][0]["box"] == pytest.approx([390 / 640, 340 / 640, 600 / 640, 620 / 640])
     assert result["action"] == "站立"
     assert result["confidence"] == pytest.approx(0.80)
+
+
+WHOLE, UPPER = (100, 20, 500, 620), (180, 30, 420, 300)
+
+
+def test_part_of_a_person_is_not_a_second_subject_even_under_the_af_point(runtime):
+    result = recognize(
+        runtime, detection_output((0, 0.9, WHOLE), (0, 0.7, UPPER)),
+        pose=pose_output((0.9, WHOLE, body_points())), af_point=(0.47, 0.25),
+    )
+    assert len(result["detections"]) == 1 and result["main_source"] == "af"
+    assert result["detections"][0]["box"] == pytest.approx([v / 640 for v in WHOLE])
+
+
+def test_nested_people_with_a_pose_each_both_stay(runtime):
+    result = recognize(
+        runtime, detection_output((0, 0.9, WHOLE), (0, 0.7, UPPER)),
+        pose=pose_output((0.9, WHOLE, body_points()), (0.3, UPPER, body_points())),
+    )
+    assert len(result["detections"]) == 2, "a faint pose is enough to vouch for an occluded companion"
+
+
+def test_a_box_around_several_people_gives_way_to_them(runtime):
+    left, right = (60, 40, 280, 600), (340, 40, 580, 600)
+    result = recognize(
+        runtime, detection_output((0, 0.6, (50, 30, 600, 610)), (0, 0.9, left), (0, 0.8, right)),
+        pose=pose_output((0.9, left, body_points()), (0.9, right, body_points())),
+    )
+    assert sorted(d["score"] for d in result["detections"]) == pytest.approx([0.8, 0.9])
+
+
+def test_the_same_person_seen_twice_keeps_the_higher_confidence(runtime):
+    result = recognize(
+        runtime, detection_output((0, 0.3, WHOLE), (0, 0.8, (120, 20, 480, 380)), (0, 0.5, (0, 0, 640, 640))),
+        pose=pose_output((0.9, WHOLE, body_points())),
+    )
+    assert result["primary"] == "人物" and max(d["score"] for d in result["detections"]) == pytest.approx(0.8)
+
+
+def test_weak_objects_on_a_costume_are_dropped_and_confident_or_free_ones_stay(runtime):
+    result = recognize(runtime, detection_output(
+        (0, 0.9, WHOLE), (39, 0.3, (250, 200, 300, 300)), (39, 0.6, (320, 200, 370, 300)), (56, 0.3, (520, 400, 630, 600)),
+    ))
+    assert [(d["label"], round(d["score"], 1)) for d in result["detections"]] == [("人物", 0.9), ("瓶子", 0.6), ("椅子", 0.3)]
+
+
+@pytest.mark.parametrize("weak_whole", [True, False])
+def test_a_recovered_box_cut_by_the_crop_is_replaced_by_the_whole_subject(runtime, weak_whole):
+    whole = (4, 0.3, (100, 100, 540, 540))
+    cut = detection_output((4, 0.8, (0, 0, 640, 640)))
+    runtime.sequences["detect.onnx"] = [
+        detection_output(whole) if weak_whole else detection_output(), cut, cut,
+        detection_output((4, 0.7, (60, 60, 580, 580))),
+    ]
+    result = SubjectRecognizer(runtime.directory).classify(Image.new("RGB", (640, 640)), af_point=(0.5, 0.5))
+    (found,) = result["detections"]
+    if weak_whole:
+        assert found["box"] == pytest.approx([100 / 640, 100 / 640, 540 / 640, 540 / 640])
+        assert found["score"] == pytest.approx(0.8) and result["local_retry"]["passes"] == 2
+    else:
+        inset, side = 48 / 640, 544 / 640  # the wider pass covers 85% of the frame
+        assert found["box"] == pytest.approx([inset + side * v / 640 for v in (60, 60, 580, 580)])
+        assert result["local_retry"]["passes"] == 3
+    assert result["local_retry"]["recovered"] == 1 and result["main_source"] == "af"
 
 
 def test_af_selection_ignores_uncertain_boxes_and_falls_back_to_size(runtime):

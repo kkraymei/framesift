@@ -1,4 +1,4 @@
-"""Run a library scan in a process of its own.
+"""Run a library scan, and the analysis that follows it, in a process of its own.
 
 Scan threads inside the window's process compete with it for Python's interpreter lock: every
 drawing call may then wait for several of them, so a repaint of 5 ms took 100. A separate process
@@ -86,18 +86,29 @@ def _work(channel, cancel, options: dict) -> None:
     import cv2
 
     cv2.setNumThreads(1)
-    from .scanner import scan
+    from . import accel
+    from .scanner import complete_root, scan
 
+    options = dict(options)
+    accel.set_enabled(options.pop("accelerate", True))  # chosen in the window, not known here
+    finishing = options.pop("finishing", False)
     channel.send(("started", None))
     messages: queue.SimpleQueue = queue.SimpleQueue()
     sender = threading.Thread(target=_deliver, args=(channel, messages, cancel))
     sender.start()
     try:
-        _, errors, stopped = scan(
-            cancel=cancel, progress=lambda *values: messages.put(("progress", values)),
-            ready=lambda record: messages.put(("record", record)), **options,
-        )
-        messages.put(("done", (errors, stopped)))
+        def progress(*values):
+            messages.put(("progress", values))
+
+        if finishing:
+            result = complete_root(
+                cancel=cancel, progress=progress, ready=lambda *late: messages.put(("record", late)), **options,
+            )
+        else:
+            result = scan(
+                cancel=cancel, progress=progress, ready=lambda record: messages.put(("record", record)), **options,
+            )[1:]
+        messages.put(("done", result))
     except Exception as exc:
         messages.put(("failed", f"{type(exc).__name__}: {exc}"))
     sender.join()
@@ -114,22 +125,51 @@ def run(
     ready: Callable[[list[dict]], None],
     sensitivity: float = 1.0,
     recognize: bool = True,
+    defer: bool = False,
 ) -> tuple[list[dict], list[str], bool]:
     """``scanner.scan`` in a child process; ``ready`` receives lists of finished records.
 
     Falls back to a scan in this process where no child can be started."""
     options = {
         "root": root, "data_dir": data_dir, "mode": mode, "recursive": recursive,
-        "sensitivity": sensitivity, "recognize": recognize,
+        "sensitivity": sensitivity, "recognize": recognize, "defer": defer,
     }
     if enabled():
         try:
-            return _supervise(options, cancel, progress, ready)
+            return _supervise({**options, "accelerate": _accelerate()}, cancel, progress, ready)
         except _NotStarted:
             pass
     from .scanner import scan
 
     return scan(cancel=cancel, progress=progress, ready=lambda record: ready([record]), **options)
+
+
+def complete(
+    root: Path,
+    data_dir: Path,
+    mode: str,
+    cancel: threading.Event,
+    progress: Callable[[int, int], None],
+    ready: Callable[[list[tuple[str, dict]]], None],
+    recognize: bool = True,
+) -> tuple[list[str], int]:
+    """``scanner.complete_root`` in a child process; ``ready`` receives lists of photo IDs with
+    their new fields. Returns the errors and how many photos remain."""
+    options = {"root": root, "data_dir": data_dir, "mode": mode, "recognize": recognize}
+    if enabled():
+        try:
+            return _supervise({**options, "accelerate": _accelerate(), "finishing": True}, cancel, progress, ready)[1:]
+        except _NotStarted:
+            pass
+    from .scanner import complete_root
+
+    return complete_root(cancel=cancel, progress=progress, ready=lambda *late: ready([late]), **options)
+
+
+def _accelerate() -> bool:
+    from . import accel
+
+    return accel.enabled()
 
 
 class _NotStarted(Exception):

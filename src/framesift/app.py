@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, afpoint, afsharp, iedt, installer, theme
+from . import __version__, accel, afpoint, afsharp, appearance, iedt, installer, theme
 from .advice import CATEGORIES, CATEGORY_MARKS
 from .compare import MAX_PANELS, ComparePage
 from .composition import EXPLAIN as COMPOSITION_EXPLAIN
@@ -49,11 +49,11 @@ from .glass import supported as glass_supported
 from .i18n import LANGUAGES, SYSTEM, current, resolve, say, tr
 from .icons import icon
 from .inspector import Inspector
-from .judging import judge
 from .library import FLAG_NAMES, SORTS, Filters, Library, Section, effective_subject, flagged, view_title
 from .models import MARKS, from_record
 from .review import technical
 from .scanner import rescan_share
+from .scanprocess import complete
 from .scanprocess import run as scan
 from .settings import HelpDialog, SettingsDialog
 from .sidebar import Sidebar
@@ -134,6 +134,16 @@ class MainWindow(QMainWindow):
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(2)
         self.cancel = threading.Event()
+        # Second scan stage: runs beside normal use, so it neither counts as busy nor takes a
+        # thread from photo loading.
+        self.background_pool = QThreadPool(self)
+        self.background_pool.setMaxThreadCount(1)
+        self.background: Job | None = None
+        self.background_cancel = threading.Event()
+        self.background_left = 0
+        self._late: dict[str, dict] = {}
+        self._late_shown: set[str] = set()  # merged, but not on screen yet
+        self._late_timer = QTimer(self, singleShot=True, interval=1500, timeout=self._merge_late)
         self.busy = False
         self.closing = False
         self.converter = None  # the open HeicWindow, if any
@@ -165,6 +175,7 @@ class MainWindow(QMainWindow):
         self._shortcuts()
         self._restore()
         self.judging_button.setChecked(bool(self.store.get_setting("judging", False)))
+        self.set_judging(self.judging_button.isChecked())  # usability is shown either way
         if MACOS:
             # macOS gives first focus to a text field, so 1/2/3 would type into the search
             # box of a freshly opened window instead of marking photos.
@@ -297,6 +308,11 @@ class MainWindow(QMainWindow):
         self.error_button.clicked.connect(self.show_errors)
         self.error_button.hide()
         status.addPermanentWidget(self.error_button)
+        self.background_button = button("", flat=True)
+        self.background_button.setProperty("link", True)
+        self.background_button.clicked.connect(self._toggle_background)
+        self.background_button.hide()
+        status.addPermanentWidget(self.background_button)
         self.update_button = button("", flat=True)
         self.update_button.setProperty("link", True)
         self.update_button.clicked.connect(self.show_updates)
@@ -370,7 +386,7 @@ class MainWindow(QMainWindow):
             row.addSpacing(6)
 
         self.judging_button = tool_button(
-            "gauge", tr("双轨评分：①能不能用（交付状态与修正建议）②好不好（六项作品分，按照片评价标准试行稿 1.0）"),
+            "gauge", tr("显示技术评分：按赛事评审项目和画质研究，从焦点、光色、完整性和构图四项评价照片。可用度始终显示，不受此开关影响。"),
             checkable=True,
         )
         self.judging_button.toggled.connect(self.set_judging)
@@ -446,11 +462,22 @@ class MainWindow(QMainWindow):
         self.models_present = all((models / name).is_file() for name in ("detect.onnx", "pose.onnx"))
         self.auto_subject.setChecked(self.models_present and self.store.get_setting("auto_subject", True))
         self.auto_subject.toggled.connect(lambda v: self.store.set_setting("auto_subject", v))
+        self.hardware = menu.addAction(tr("使用 GPU 加速主体识别"))
+        self.hardware.setToolTip(tr("通过 Core ML 在 GPU 上识别主体，结果与 CPU 一致；出错时自动改用 CPU。"))
+        self.hardware.setCheckable(True)
+        self.hardware.setChecked(bool(self.store.get_setting("hardware_acceleration", True)))
+        self.hardware.setVisible(self.models_present and accel.available())
+        accel.set_enabled(self.hardware.isChecked())
+        self.hardware.toggled.connect(self._set_hardware)
         if not self.models_present:
             self.auto_subject.setVisible(False)
             self.subject_action.setText(tr("未安装主体模型 · 仅使用传统算法"))
         menu.addAction(tr("打开数据目录"), self.open_data_directory)
         return menu
+
+    def _set_hardware(self, on: bool):
+        self.store.set_setting("hardware_acceleration", on)
+        accel.set_enabled(on)
 
     def _build_library_page(self) -> QWidget:
         page = QWidget()
@@ -498,7 +525,7 @@ class MainWindow(QMainWindow):
         self.sort_box = PopUpButton()
         for key, text in SORTS.items():
             self.sort_box.addItem(say(text), key)
-        self.sort_box.setToolTip(tr("排序；相似组内默认按与比较基准的差异排列"))
+        self.sort_box.setToolTip(tr("排序；相似组始终按最早一张的拍摄时间排列，组内默认按与比较基准的差异排列"))
         self.sort_box.currentIndexChanged.connect(self._filters_changed)
         row.addWidget(self.sort_box)
         self.filter_toggle = tool_button("filter", tr("显示或隐藏筛选条件"), checkable=True)
@@ -765,6 +792,7 @@ class MainWindow(QMainWindow):
         self.refresh()
         if records:
             self.notify(tr("已恢复上次结果与标记；点击“扫描”可检查新增和变化的照片。"))
+        self.start_background()
 
     def set_mode(self, mode: str):
         for action in self.mode_group.actions():
@@ -821,6 +849,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             alert(self, tr("无法打开文件夹"), say(str(exc)))
             return
+        self.stop_background()
         self.library.set_records([])
         self.library.set_groups([])
         self.show_library()
@@ -896,12 +925,12 @@ class MainWindow(QMainWindow):
         self.notify(tr("正在停止；当前照片处理完后停止，已完成的结果会保留。"))
 
     def _confirm_rescan(
-        self, total: int, known: list[dict], mode: str, sensitivity: float, recognize: bool
+        self, total: int, known: list[dict], mode: str, sensitivity: float
     ) -> tuple[bool, bool]:
         """Ask first if most known photos have to be analysed again, as after an update.
         ``known`` may be a sample of the ``total`` photos.
         Returns whether to scan, and whether every photo is analysed (to time the scan)."""
-        fresh, partial = rescan_share(self.store, self.root, known, mode, sensitivity, recognize)
+        fresh, partial = rescan_share(self.store, self.root, known, mode, sensitivity)
         count = round((fresh + partial) * total)
         everything = not known or fresh > 0.95
         if count < RESCAN_NOTICE or fresh + partial < 0.5:
@@ -925,10 +954,11 @@ class MainWindow(QMainWindow):
         agreed, everything = True, False
         if ask:
             total, known = (len(self.records), self.records) if self.records else self.store.sample(root, 60)
-            agreed, everything = self._confirm_rescan(total, known, mode, sensitivity, recognize)
+            agreed, everything = self._confirm_rescan(total, known, mode, sensitivity)
         if not agreed:
             self.notify(tr("未重新扫描，仍显示上次的结果。"))
             return False
+        self.stop_background()
         self.store.set_setting(f"scan_options:{root}", [mode, sensitivity])
         self._scan_timing = (mode, time.monotonic()) if everything else None
         self.store.set_setting("mode", mode)
@@ -947,7 +977,7 @@ class MainWindow(QMainWindow):
         self._submit(
             lambda signals: scan(
                 root, self.store.directory, mode, recursive, self.cancel, signals.progress.emit, signals.items.emit,
-                sensitivity, recognize,
+                sensitivity, recognize, defer=True,
             ),
             self.scan_done,
             True,
@@ -995,12 +1025,108 @@ class MainWindow(QMainWindow):
                 self.notify(tr("扫描完成，已保留手动分组。新增照片可手动合并或调整容差重新分组。"))
             else:
                 self.regroup()
+            self.start_background()  # grouping does not depend on it
         else:
             self.notify(tr("扫描已停止，保留 {0} 张已完成结果。", len(records)))
+
+    # ----- background analysis ------------------------------------------------------------------
+    def start_background(self):
+        """Add subjects, faces, composition and AF sharpness while photos are being reviewed."""
+        self.stop_background()
+        if self.closing or not self.root or not any(record.get("deferred") for record in self.records):
+            return
+        root, directory = self.root, self.store.directory
+        mode, recognize = self.mode_value, self.auto_subject.isChecked()
+        cancel = self.background_cancel = threading.Event()
+
+        def work(signals):
+            return complete(
+                root, directory, mode, cancel, lambda current, total: signals.progress.emit(current, total, ""),
+                signals.items.emit, recognize,
+            )
+
+        job = Job(work)
+        self.background = job
+        self.jobs.add(job)
+        queued = Qt.ConnectionType.QueuedConnection
+        job.signals.items.connect(self._late_ready, queued)
+        job.signals.progress.connect(lambda current, total, _, j=job: self._background_progress(j, current, total), queued)
+        job.signals.result.connect(lambda result, j=job: self._background_done(j, *result), queued)
+        job.signals.failed.connect(lambda message, j=job: self._background_done(j, [message], self.background_left), queued)
+        job.signals.finished.connect(lambda j=job: self.job_finished(j), queued)
+        self.background_pool.start(job)
+
+    def stop_background(self):
+        """Photos in progress are still stored; everything else stays marked for later."""
+        self.background_cancel.set()
+        self.background = None
+        self.background_button.hide()
+
+    def _toggle_background(self):
+        if self.background is not None:
+            self.background_cancel.set()
+            self.background_button.setEnabled(False)
+        else:
+            self.start_background()
+
+    def _background_progress(self, job, current: int, total: int):
+        if job is self.background and total:
+            self.background_left = total - current
+            self.background_button.setText(tr("后台分析 {0} / {1}", current, total))
+            self.background_button.setToolTip(tr("正在后台识别主体、人脸和构图，可以照常筛查。点按可暂停。"))
+            self.background_button.setEnabled(not self.background_cancel.is_set())
+            self.background_button.show()
+
+    def _background_done(self, job, errors: list[str], left: int):
+        self._merge_late()
+        if errors:
+            self.errors.extend(errors)
+            self._update_errors()
+        if job is not self.background:
+            return  # replaced by a new scan or another folder
+        self.background = None
+        self.background_left = left
+        self.background_button.setEnabled(True)
+        self.background_button.setVisible(left > 0)
+        self.background_button.setText(tr("继续后台分析（剩 {0} 张）", left))
+        self.background_button.setToolTip(tr("主体、人脸和构图还没有分析完。点按可继续。"))
+
+    def _late_ready(self, values):
+        for identity, fields in values:
+            self._late[identity] = {**self._late.get(identity, {}), **fields}
+        if not self._late_timer.isActive():
+            self._late_timer.start()
+
+    def _merge_late(self):
+        """Take over results in batches, and show them unless that would disturb a note being
+        typed: rebuilding the inspector resets the text cursor."""
+        if self.closing:
+            return
+        updates, self._late = self._late, {}
+        self.library.update_records(updates)
+        self._late_shown.update(updates)
+        if not self._late_shown:
+            return
+        if self.note.hasFocus():
+            self._late_timer.start()
+            return
+        started = time.monotonic()
+        changed, self._late_shown = self._late_shown, set()
+        self.refresh()
+        if self.comparing:
+            shown = [panel for panel in self.panels if panel.record["id"] in changed]
+            for panel in shown:
+                self.compare.apply_overlay(panel)
+            self.compare.refresh_badges()
+            if self.compare.active_panel in shown:
+                self._compare_active_changed()
+        # Large libraries take longer to lay out: keep this below about 5% of the time.
+        self._late_timer.setInterval(max(1500, int(20_000 * (time.monotonic() - started))))
 
     def classify_subjects(self, force=False):
         if self.busy or not self.records:
             return
+        self.stop_background()
         records = [dict(record) for record in self.records if not record.get("error")]
         directory = self.store.directory
         # Decode as the library was scanned, so subjects, patches and layouts match a fresh scan.
@@ -1013,7 +1139,7 @@ class MainWindow(QMainWindow):
 
         def work(signals):
             store = Store(directory)
-            updates, layouts, errors, skipped, focus, patches = {}, {}, [], 0, {}, {}
+            updates, layouts, looks, errors, skipped, focus, patches = {}, {}, {}, [], 0, {}, {}
             recognizer = None
             model_error = ""
             try:
@@ -1053,7 +1179,10 @@ class MainWindow(QMainWindow):
                                 patches[record["id"]] = afsharp.from_original(full, point)
                             # The composition is read from the subject, so it follows it.
                             layouts[record["id"]] = compose(decoded.image, subject)
-                            store.save_fields(record["id"], {"composition": layouts[record["id"]]})
+                            looks[record["id"]] = appearance.from_thumbnail(record.get("thumbnail"), subject)
+                            store.save_fields(record["id"], {
+                                "composition": layouts[record["id"]], "appearance": looks[record["id"]],
+                            })
                         except Exception as exc:
                             subject = {
                                 "primary": "待确认", "action": "", "labels": [], "detections": [],
@@ -1065,7 +1194,7 @@ class MainWindow(QMainWindow):
                     signals.progress.emit(number, len(records), Path(record["primary"]).name)
                 return {
                     "subjects": updates, "compositions": layouts, "errors": errors, "skipped": skipped,
-                    "af": focus, "patches": patches, "cancelled": self.cancel.is_set(),
+                    "af": focus, "patches": patches, "appearances": looks, "cancelled": self.cancel.is_set(),
                 }
             finally:
                 store.close()
@@ -1086,6 +1215,12 @@ class MainWindow(QMainWindow):
         for identity, layout in result.get("compositions", {}).items():
             if identity in self.by_id:
                 self.by_id[identity]["composition"] = layout
+                if self.by_id[identity].get("deferred"):  # nothing left for the background
+                    self.by_id[identity]["deferred"] = False
+                    self.store.save_fields(identity, {"deferred": False})
+        for identity, look in result.get("appearances", {}).items():
+            if identity in self.by_id:
+                self.by_id[identity]["appearance"] = look
         self.errors.extend(result["errors"])
         self._update_errors()
         self.set_busy(False)
@@ -1093,6 +1228,8 @@ class MainWindow(QMainWindow):
         pending = sum(effective_subject(record)["primary"] == "待确认" for record in self.records)
         state = tr("主体识别已停止，已完成结果已保存") if result["cancelled"] else tr("主体识别完成")
         self.notify(tr("{0} · 更新 {1} 张 · 跳过 {2} 张 · 待确认 {3} 张", state, len(result['subjects']), result['skipped'], pending))
+        if not result["cancelled"]:
+            self.start_background()
 
     # ----- grouping ---------------------------------------------------------------------------
     def regroup(self):
@@ -1790,21 +1927,23 @@ class MainWindow(QMainWindow):
         self._after_annotation()
         self.inspector.show_records(self.inspector.records, record)
 
-    # ----- dual-track judgement ---------------------------------------------------------------
+    # ----- scores -----------------------------------------------------------------------------
     def set_judging(self, shown: bool):
-        """Show state and work score on tiles and in the inspector (judging.py); remembered."""
+        """Show the technical score beside the usability, which is always there (judging.py); remembered."""
         self.store.set_setting("judging", bool(shown))
         genre = self.store.get_setting("judging_genre", "")
         self.inspector.judging, self.inspector.genre = bool(shown), genre
+        self.inspector.scores = self.gallery.judge = self.compare.judge = self.library.scores
+        self.gallery.show_technical = self.compare.show_technical = bool(shown)
         self.library.judging_genre = genre
-        self.gallery.judge = (lambda record: judge(record, self.library.judging_genre)) if shown else None
+        self.compare.refresh_badges()
         self.gallery.viewport().update()
         self._show_inspector_again()
 
     def set_judging_genre(self, genre: str):
         self.store.set_setting("judging_genre", genre)
         self.set_judging(self.judging_button.isChecked())
-        if self.filters.sort == "score":
+        if self.filters.sort in ("score", "usable"):
             self.refresh_gallery()
 
     def save_judgement(self, value: dict):
@@ -2130,7 +2269,10 @@ class MainWindow(QMainWindow):
                     tr("备注"): r.get("note", ""),
                     tr("星级"): r.get("rating", 0),
                     tr("自定义标签"): r.get("tags", ""),
-                    tr("技术参考分"): technical(r),
+                    tr("可用度"): self.library.scores(r)["usability"],
+                    tr("可用结论"): say(self.library.scores(r)["usable"]),
+                    tr("技术评分"): self.library.scores(r)["technical"],
+                    tr("初筛参考分"): technical(r),
                     tr("质量提示"): " | ".join(say(FLAG_NAMES[k]) for k in flagged(r)),
                     tr("分析来源"): say(r.get("source", "")),
                     tr("清晰度"): r.get("analysis", {}).get("sharpness", ""),
@@ -2153,7 +2295,9 @@ class MainWindow(QMainWindow):
                     writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
                     writer.writeheader()
                     writer.writerows(rows)
-            self.notify(tr("已导出 {0} 张照片的清单：{1}", len(rows), target))
+            waiting = sum(bool(record.get("deferred")) for record in self.records)
+            self.notify(tr("已导出 {0} 张照片的清单：{1}", len(rows), target) + (
+                tr(" · 其中 {0} 张的主体与质量提示还在后台分析，可稍后重新导出", waiting) if waiting else ""))
             return target
         except Exception as exc:
             alert(self, tr("导出失败"), say(str(exc)))
@@ -2290,6 +2434,7 @@ class MainWindow(QMainWindow):
         if self.jobs:
             self.closing = True
             self.cancel.set()
+            self.background_cancel.set()
             self.hide()
             event.ignore()
             return

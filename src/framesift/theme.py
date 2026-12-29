@@ -303,7 +303,7 @@ QPushButton[accent="true"]:hover {{ background: {p.accent_hover}; }}
 QPushButton[accent="true"]:disabled {{ background: {p.control}; color: {p.tertiary}; }}
 QPushButton[flat="true"], QToolButton[flat="true"] {{ background: transparent; }}
 QPushButton[flat="true"]:hover, QToolButton[flat="true"]:hover {{ background: {p.control}; }}
-QToolButton[flat="true"]:checked {{ background: {p.selection}; }}
+QToolButton[flat="true"]:checked, QPushButton:checked {{ background: {p.selection}; }}
 QToolButton[quiet="true"]:checked {{ background: transparent; }}
 QToolButton[quiet="true"]:checked:hover {{ background: {p.control}; }}
 QPushButton[link="true"] {{ background: transparent; color: {p.accent}; padding: 2px 4px; }}

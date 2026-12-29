@@ -1,6 +1,7 @@
 # Local inference models
 
-All inference runs locally with ONNX Runtime CPU or OpenCV DNN. No photos are uploaded and no
+All inference runs locally with ONNX Runtime (CPU, or optionally Core ML on macOS for detect.onnx and
+pose.onnx) or OpenCV DNN. No photos are uploaded and no
 model downloads occur while using the desktop app.
 
 The detection and human pose models use official Ultralytics YOLO11 weights (release v8.3.0), exported locally to

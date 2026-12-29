@@ -43,6 +43,15 @@ def capture_time(record: dict) -> float | None:
     return (moment - datetime(1970, 1, 1)).total_seconds()
 
 
+def shooting_order(record: dict) -> tuple:
+    """Sort key for reviewing in the order of shooting; photos without a capture time come last.
+
+    EXIF times have one-second resolution, so file numbering orders the frames of a burst.
+    """
+    moment = capture_time(record)
+    return (moment is None, moment or 0.0, str(record.get("primary") or "").casefold(), record["id"])
+
+
 def _hash(value: object) -> int:
     if not isinstance(value, str) or len(value) != 16:
         raise ValueError("hashes must contain exactly 16 hexadecimal digits")

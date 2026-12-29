@@ -26,7 +26,19 @@ from .desktop import keys
 from .i18n import say, tr
 from .icons import icon
 from .intent import describe
-from .judging import AXES, GENRES, LEVELS, STANDARD, STATES, judge, score_label
+from .judging import (
+    AXES,
+    GENRES,
+    LEVELS,
+    MEASURED,
+    STANDARD,
+    STATES,
+    judge,
+    technical_label,
+    usability_label,
+    usability_order,
+    usability_role,
+)
 from .library import FLAG_NAMES, effective_subject, flagged
 from .models import MARKS
 from .review import evidence as review_evidence
@@ -139,15 +151,15 @@ class Inspector(QWidget):
         rating_card.add(self.selection_hint)
         layout.addWidget(rating_card)
 
-        # Above the quality details, so turning scoring on shows it without scrolling.
-        self.judging_card = self._build_judging()
-        layout.addWidget(self.judging_card)
-        # Set by the window: scoring shown (toolbar toggle) and the chosen genre ("" = by subject).
+        # Set by the window: technical score shown (toolbar toggle), the chosen genre ("" = by
+        # subject) and the library's cached judge().
         self.judging = False
         self.genre = ""
+        self.scores = None
 
         quality = Card(tr("选片建议"))
         quality.title.setToolTip(tr("由程序自动给出，供挑选时参考，不会改变你的标记和星级。"))
+        self._build_usability(quality)
         self.detail_flags = label("", wrap=True)
         quality.add(self.detail_flags)
         # One block per kind of problem, headed by the same mark the gallery tiles show.
@@ -177,7 +189,7 @@ class Inspector(QWidget):
         self.basis_card.add(self.intent)
 
         expert = Card(tr("专业数据"))
-        self.expert_toggle = link_button("", tr("技术参考分、直方图、清晰度和曝光测量值，以及判断依据"))
+        self.expert_toggle = link_button("", tr("初筛参考分、直方图、清晰度和曝光测量值，以及判断依据"))
         self.expert_toggle.clicked.connect(lambda: self.set_expert(not self.expert_shown, notify=True))
         expert.add(self.expert_toggle)
         self.expert_body = QWidget()
@@ -201,6 +213,8 @@ class Inspector(QWidget):
         measurements.addWidget(self.detail_evidence)
         layout.addWidget(quality)
         layout.addWidget(self.basis_card)
+        self.judging_card = self._build_judging()
+        layout.addWidget(self.judging_card)
 
         # Describes how the frame is arranged; deliberately carries no score or verdict.
         self.composition_card = Card(tr("构图"))
@@ -391,6 +405,7 @@ class Inspector(QWidget):
                 self.detail_flags.clear()
                 self.dismiss_button.hide()
                 self.judging_card.hide()
+                self.usability_row.hide()
                 self.histogram.set_values([])
                 for row in self.metric_rows.values():
                     row.hide()
@@ -434,7 +449,9 @@ class Inspector(QWidget):
             origin = tr("人工修正") if overridden else tr("自动识别")
             if not overridden and automatic.get("main_source") == "af":
                 origin += tr(" · 按相机对焦点选定")
-            self.subject_note.setText(origin + (f" · {say(automatic['note'])}" if automatic.get("note") else ""))
+            waiting = active.get("deferred") and not automatic and not overridden
+            self.subject_note.setText(tr("后台分析还没有轮到这张照片，主体和相关提示稍后出现。") if waiting else (
+                origin + (f" · {say(automatic['note'])}" if automatic.get("note") else "")))
             self.subject_reset.setVisible(overridden)
             metadata = [tr("{0}：{1}", say(k), v) for k, v in active.get("metadata", {}).items() if str(v).strip()]
             focus_point = af_summary(active)
@@ -477,7 +494,7 @@ class Inspector(QWidget):
         self._show_advice(items)
         info = review_evidence(record)
         score = technical(record)
-        parts = [tr("技术参考 {0} / 100", score) if score is not None else tr("技术分待确认")]
+        parts = [tr("初筛参考 {0} / 100", score) if score is not None else tr("初筛参考待确认")]
         if info.get("detail") is not None:
             parts.append(tr("局部 {0:.1f}", info['detail']))
         if info.get("faces"):
@@ -485,7 +502,7 @@ class Inspector(QWidget):
         if "angle" in info:
             parts.append(tr("主轴 {0:.1f}°", info['angle']))
         self.summary.setText(" · ".join(parts))
-        self.summary.setToolTip(tr("默认权重为局部 50、全图 30、曝光 20，缺项重新分配。闭眼等提示会扣分，与人工星级独立。"))
+        self.summary.setToolTip(tr("工作台初筛用的快速参考：局部 50、全图 30、曝光 20，缺项重新分配。评价照片请看可用度和技术评分。"))
         has_flags = bool(messages or record.get("dismissed"))
         self.dismiss_button.setVisible(has_flags and len(self.records) <= 1)
         self.dismiss_button.setText(tr("恢复自动质量提示") if record.get("dismissed") else tr("隐藏本张质量提示"))
@@ -525,6 +542,16 @@ class Inspector(QWidget):
             return None if photo.get("error") else analysis.get(key)
 
         lines = []
+        if self.scores:
+            scored = [(usability_order(result), m) for m in members if (result := self.scores(m))["usability"] is not None]
+            own_order = next((order for order, m in scored if m["id"] == record["id"]), None)
+            if own_order is not None and len(scored) > 1:
+                place = 1 + sum(order < own_order for order, _ in scored)
+                text = tr("可用度：本组第 {0}／{1}", place, len(scored))
+                if place > 1:
+                    best = min(scored, key=lambda item: item[0])[1]
+                    text += tr("，最高的是 {0}（{1}）", Path(best["primary"]).name, usability_label(self.scores(best)))
+                lines.append(text)
         # No narrow edges means nothing to measure, so such photos can't be ranked.
         measured = [value(m, "sharpness") for m in members
                     if value(m, "sharpness") and value(m, "focus_measurable") is not False]
@@ -587,7 +614,8 @@ class Inspector(QWidget):
         _clear_layout(self.composition_layout)
         data = record.get("composition") or {}
         if not data:
-            self.composition_frame.setText(tr("尚未分析构图；重新扫描后显示。"))
+            self.composition_frame.setText(
+                tr("后台分析中，构图稍后显示。") if record.get("deferred") else tr("尚未分析构图；重新扫描后显示。"))
             return
         frame = [say(part) for part in (data.get("aspect"), data.get("placement")) if part]
         if data.get("error"):
@@ -609,42 +637,83 @@ class Inspector(QWidget):
         if not data.get("types") and not data.get("error"):
             self.composition_layout.addWidget(label(tr("未识别出典型构图类型。"), "caption", wrap=True))
 
+    def _build_usability(self, card: Card):
+        """The first score heads the advice it is derived from."""
+        row = QHBoxLayout()
+        title = label(tr("可用度"), "secondary")
+        row.addWidget(title)
+        row.addStretch()
+        self.usability_value = label("", "headline")
+        row.addWidget(self.usability_value)
+        self.usability_row = QWidget()
+        column = QVBoxLayout(self.usability_row)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(6)
+        column.addLayout(row)
+        self.usability_text = label("", wrap=True, selectable=True)
+        column.addWidget(self.usability_text)
+        tip = tr("这张照片能不能用、要花多少功夫：从 100 分起，按下面的问题扣分，同类问题主要计最严重的一项。"
+                 "带“≈”表示有内容需要你先查证。")
+        self.usability_row.setToolTip(tip)
+        state_row = QHBoxLayout()
+        state_row.addWidget(label(tr("交付状态"), "secondary"))
+        self.state_box = PopUpButton()
+        self.state_box.setToolTip(tr("交付状态。程序只给出通过／待复核／修后复核；“不符用途”须人工确认。"))
+        self.state_box.currentIndexChanged.connect(self._judgement_changed)
+        state_row.addWidget(self.state_box, 1)
+        column.addLayout(state_row)
+        self.state_reason = label("", "caption", wrap=True, selectable=True)
+        column.addWidget(self.state_reason)
+        card.add(self.usability_row)
+
+    def _show_usability(self, record: dict, result: dict, many: bool):
+        score = result["usability"]
+        self.usability_value.setText(usability_label(result) + (" / 100" if score is not None else ""))
+        role = usability_role(result)
+        self.usability_value.setStyleSheet(f"color: {getattr(theme.current(), role)};" if role else "")
+        text = say(result["usable"]) if score is not None else ""
+        if result["costs"]:
+            text += " · " + tr("、").join(f"{say(kind)} −{cost}%" for kind, cost in result["costs"][:3])
+        self.usability_text.setText(text)
+        self.usability_text.setVisible(bool(text))
+        manual = record.get("judgement") or {}
+        automatic = result["state"] if result["state_source"] == "自动" else None
+        self.state_box.clear()
+        self.state_box.addItem(tr("自动：{0}", say(automatic)) if automatic else tr("自动"), None)
+        for state in STATES:
+            self.state_box.addItem(say(state), state)
+        self.state_box.setCurrentIndex(max(0, self.state_box.findData(manual["state"])) if manual.get("state") else 0)
+        self.state_box.setEnabled(not many)
+        self.state_reason.setText(say(result["state_reason"]))
+
     def _build_judging(self) -> Card:
-        card = Card(tr("双轨评分"))
-        card.title.setToolTip(say(STANDARD) + tr("：先判能不能用，再评好不好。"))
+        card = Card(tr("技术评分"))
+        card.title.setToolTip(say(STANDARD) + tr("：评审项目参照 PSA、PPA 和 Audubon 的公开说明，测量方法参照公开论文。"
+                                                 "刻度是本软件的试行设计，不等于任何赛事的得分。"))
+        score_row = QHBoxLayout()
+        self.score_tier = label("", wrap=True)
+        score_row.addWidget(self.score_tier, 1)
+        self.score_value = label("", "headline")
+        score_row.addWidget(self.score_value)
+        card.add_layout(score_row)
+        self.score_note = card.add(label("", "caption", wrap=True, selectable=True))
         genre_row = QHBoxLayout()
         genre_row.addWidget(label(tr("用途"), "secondary"))
         self.genre_box = PopUpButton()
         self.genre_box.addItem(tr("自动（按主体）"), "")
         for name in GENRES:
             self.genre_box.addItem(say(name), name)
-        self.genre_box.setToolTip(tr("决定六项权重。自动：飞机按航空摄影，动物按鸟类及动物，其余按通用摄影。"))
+        self.genre_box.setToolTip(tr("决定各项权重。自动：飞机按航空摄影，动物按鸟类及动物，其余按通用摄影。"))
         self.genre_box.currentIndexChanged.connect(self._genre_changed)
         genre_row.addWidget(self.genre_box, 1)
         card.add_layout(genre_row)
-
-        state_row = QHBoxLayout()
-        state_row.addWidget(label(tr("① 能不能用"), "secondary"))
-        self.state_box = PopUpButton()
-        self.state_box.setToolTip(tr("交付状态。程序只给出通过／待复核／修后复核；“不符用途”须人工确认。"))
-        self.state_box.currentIndexChanged.connect(self._judgement_changed)
-        state_row.addWidget(self.state_box, 1)
-        card.add_layout(state_row)
-        self.state_reason = label("", "caption", wrap=True, selectable=True)
-        card.add(self.state_reason)
-        self.fixes = label("", wrap=True, selectable=True)
-        card.add(self.fixes)
-
-        score_row = QHBoxLayout()
-        score_row.addWidget(label(tr("② 好不好"), "secondary"))
-        score_row.addStretch()
-        self.score_value = label("", "headline")
-        score_row.addWidget(self.score_value)
-        card.add_layout(score_row)
-        self.score_tier = label("", "caption", wrap=True)
-        card.add(self.score_tier)
         self.axis_boxes: dict[str, QComboBox] = {}
+        self.axis_details: dict[str, QLabel] = {}
         for key, name, hint in AXES:
+            if key == "E":
+                self.overall_text = card.add(label("", "caption", wrap=True))
+            block = QVBoxLayout()
+            block.setSpacing(2)
             row = QHBoxLayout()
             text = label(f"{key} {say(name)}", wrap=True)
             text.setToolTip(say(hint))
@@ -655,53 +724,56 @@ class Inspector(QWidget):
             box.currentIndexChanged.connect(self._judgement_changed)
             row.addWidget(box)
             self.axis_boxes[key] = box
-            card.add_layout(row)
+            block.addLayout(row)
+            self.axis_details[key] = label("", "caption", wrap=True, selectable=True)
+            block.addWidget(self.axis_details[key])
+            card.add_layout(block)
         self.judging_reset = link_button(tr("清除我的评分"))
-        self.judging_reset.clicked.connect(lambda: self.judgementEdited.emit({}))
+        self.judging_reset.clicked.connect(self._clear_axes)
         card.add(self.judging_reset)
-        self.score_value.setToolTip(
-            tr("A–C 由测量值给出，D 为粗估，E 只看人物眼睛，F 留给你评。未评的项按 2 档（达标）暂估，分数前带“≈”。"
-            "人工选择会保存，复扫不丢失。")
-        )
         return card
 
-    def _show_judging(self, record: dict | None, many: bool):
-        self.judging_card.setVisible(self.judging and record is not None)
-        if not self.judging or record is None:
+    def _show_judging(self, record: dict, many: bool):
+        result = self.scores(record) if self.scores else judge(record, self.genre)
+        self.usability_row.setVisible(not record.get("error"))
+        self._show_usability(record, result, many)
+        self.judging_card.setVisible(self.judging and bool(result["axes"]))
+        if not self.judging or not result["axes"]:
             return
-        result = judge(record, self.genre, (lambda keys: self.peers(record, keys)) if self.peers else None)
         manual = record.get("judgement") or {}
         self.genre_box.setCurrentIndex(max(0, self.genre_box.findData(self.genre)))
-        auto_state = result["state"] if result["state_source"] == "自动" else None
-        self.state_box.clear()
-        self.state_box.addItem(tr("自动：{0}", say(auto_state)) if auto_state else tr("自动"), None)
-        for state in STATES:
-            self.state_box.addItem(say(state), state)
-        self.state_box.setCurrentIndex(max(0, self.state_box.findData(manual.get("state"))) if manual.get("state") else 0)
-        self.state_reason.setText(say(result["state_reason"]))
-        fixes = [f"• {say(i['title'])}" + (f"\n   {say(i['suggestion'])}" if i["suggestion"] else "") for i in result["fixes"]]
-        self.fixes.setText(tr("修正建议：\n") + "\n".join(fixes) if fixes else "")
-        self.fixes.setVisible(bool(fixes))
-        weights = dict(zip((a[0] for a in AXES), result["weights"], strict=True))
+        self.score_value.setText(technical_label(result) + " / 100")
+        self.score_tier.setText(say(result["tier"]))
+        notes = [say(result["genre"])]
+        if result["missing"]:
+            notes.append(tr("按 {0}／{1} 项计算", len(MEASURED) - len(result["missing"]), len(MEASURED)))
+        if result["limited"]:
+            notes.append(tr("{0}严重不足，总分最高 59", say(result["limited"])))
+        self.score_note.setText(" · ".join(notes))
+        self.overall_text.setText(
+            tr("加上你评的两项，综合 {0:.1f} / 100", result["overall"]) if result["overall"] is not None
+            else tr("以下两项程序无法判断，不计入技术评分。两项都评后显示综合分。"))
         for axis in result["axes"]:
-            box = self.axis_boxes[axis["key"]]
+            key, box, automatic = axis["key"], self.axis_boxes[axis["key"]], axis["auto"]
             box.clear()
-            automatic = axis["auto"]
-            box.addItem(tr("自动：{0}", say(LEVELS[automatic])) if automatic is not None else tr("待核实"), None)
+            box.addItem(tr("自动：{0}", f"{automatic:.0f}") if automatic is not None else
+                        tr("待核实") if key in MEASURED else tr("未评"), None)
             for level, text in enumerate(LEVELS):
                 box.addItem(say(text), level)
-            chosen = manual.get(axis["key"])
+            chosen = manual.get(key)
             box.setCurrentIndex(chosen + 1 if isinstance(chosen, int) else 0)
-            box.setToolTip(tr("权重 {0}% · {1}", weights[axis['key']], say(axis['reason'])))
+            box.setToolTip(tr("权重 {0}% · {1}", axis["weight"], say(axis["hint"])))
             box.setEnabled(not many)
-        self.state_box.setEnabled(not many)
-        self.judging_reset.setVisible(bool(manual) and not many)
-        self.score_value.setText(score_label(result) + " / 100")
-        missing = tr("、").join(result["missing"])
-        detail = f"{say(result['genre'])} · {say(result['tier'])}"
-        if missing:
-            detail += tr(" · {0} 待你评，暂按 2 档计", missing)
-        self.score_tier.setText(detail)
+            lines = [say(axis["note"])] if axis["note"] and key in MEASURED else []
+            lines += [f"{say(part['name'])} {part['value']:.0f} · {say(part['text'])}" for part in axis["parts"]]
+            self.axis_details[key].setText("\n".join(lines))
+            self.axis_details[key].setVisible(bool(lines))
+        self.judging_reset.setVisible(any(key in manual for key in self.axis_boxes) and not many)
+
+    def _clear_axes(self):
+        if self.active is not None:
+            kept = {k: v for k, v in (self.active.get("judgement") or {}).items() if k not in self.axis_boxes}
+            self.judgementEdited.emit(kept)
 
     def _genre_changed(self):
         if not self._updating:

@@ -16,11 +16,12 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .fusion import choose_main
+from . import accel
+from .fusion import PRINCIPAL, choose_main
 
 SUBJECTS = ("人物", "飞机", "汽车", "动物", "其他", "待确认")
 ACTIONS = ("站立", "坐姿或蹲姿", "抬手", "横卧或倾斜", "动作待确认")
-VERSION = "yolo11s-review-8"
+VERSION = "yolo11s-review-9"
 
 _SIZE = 640
 _CANDIDATE_SCORE = 0.15
@@ -30,7 +31,10 @@ _KEYPOINT_SCORE = 0.6
 _MAX_CANDIDATES = 300
 _MAX_DETECTIONS = 100
 _LOCAL_SHARES = (0.30, 0.55)  # two AF-centred retry crops, sides as shares of the long side
-_LOCAL_CATEGORIES = frozenset({"人物", "飞机", "汽车", "动物"})
+_WIDE_SHARE = 0.85  # one more crop, only when the two above cut the subject off
+_LOCAL_CATEGORIES = PRINCIPAL
+_POSE_HINT = 0.25  # enough for a pose to vouch that a box is a person of its own
+_NESTED = 0.8  # share of the smaller box inside the larger one
 _COCO_LABELS = (
     "人物",
     "自行车",
@@ -192,6 +196,11 @@ class _Detection:
     local: tuple[np.ndarray, _Geometry, np.ndarray, tuple[int, int, int, int]] | None = field(
         default=None, repr=False, compare=False
     )
+    recovered: bool = False  # an uncertain full-frame box that a local crop confirmed
+
+    @property
+    def principal(self) -> bool:
+        return self.score >= _SUBJECT_SCORE and _subject(self.class_id) in PRINCIPAL
 
     @property
     def weight(self) -> float:
@@ -209,6 +218,78 @@ def _iou(box: np.ndarray, boxes: np.ndarray) -> np.ndarray:
     area = np.prod(box[2:] - box[:2])
     areas = np.prod(boxes[:, 2:] - boxes[:, :2], axis=1)
     return intersection / np.maximum(area + areas - intersection, 1e-12)
+
+
+def _inside(small: np.ndarray, large: np.ndarray) -> float:
+    """Share of ``small`` that lies inside ``large``."""
+    width, height = np.maximum(0, np.minimum(small[2:], large[2:]) - np.maximum(small[:2], large[:2]))
+    return float(width * height / max(1e-12, np.prod(small[2:] - small[:2])))
+
+
+def _nested_people(detections: list[_Detection]) -> list[tuple[_Detection, _Detection]]:
+    """(smaller, larger) person boxes, one inside the other: two people, or one seen twice."""
+    people = sorted(
+        (item for item in detections if item.class_id == 0), key=lambda item: float(np.prod(item.box[2:] - item.box[:2]))
+    )
+    return [
+        (small, large)
+        for index, small in enumerate(people)
+        for large in people[index + 1 :]
+        if _inside(small.box, large.box) >= _NESTED
+    ]
+
+
+def _merge_classes(detections: list[_Detection]) -> list[_Detection]:
+    """One box per object: the detector's own suppression works within a single class, so one
+    vehicle can be a car and a truck, or a costume a person and a chair. Weak guesses about
+    objects on a confident subject (parts of a costume read as a bottle or vase) go too."""
+    kept: list[_Detection] = []
+    for item in sorted(detections, key=lambda item: (item.principal, item.score), reverse=True):
+        kind = _subject(item.class_id)
+        same_object = any(
+            float(_iou(item.box, other.box[None])[0]) >= (0.55 if _subject(other.class_id) == kind else 0.75)
+            for other in kept
+            if other.class_id != item.class_id
+        )
+        costume = kind == "其他" and item.score < _SUBJECT_SCORE and any(
+            other.principal and _inside(item.box, other.box) >= _NESTED for other in kept
+        )
+        if not same_object and not costume:
+            kept.append(item)
+    return kept
+
+
+def _drop_fragments(detections: list[_Detection], poses: list[_Detection]) -> list[_Detection]:
+    """Settle nested person boxes with body poses, so half a person is not a second subject.
+
+    Two boxes with a pose each are two people. When both fit the same pose, the closer one
+    stays; when only one has a pose, the other is a fragment of it or a box around several people.
+    """
+
+    def owner(item: _Detection) -> tuple[int | None, float]:
+        if not poses:
+            return None, 0.0
+        overlaps = _iou(item.box, np.array([pose.box for pose in poses]))
+        best = int(np.argmax(overlaps))
+        return (best, float(overlaps[best])) if overlaps[best] >= 0.45 else (None, 0.0)
+
+    dropped: set[int] = set()
+    for small, large in _nested_people(detections):
+        if id(small) in dropped or id(large) in dropped:
+            continue
+        (first, fit), (second, other_fit) = owner(small), owner(large)
+        loser = None
+        if first is not None and first == second:
+            loser, winner = (small, large) if other_fit >= fit else (large, small)
+            winner.score = max(small.score, large.score)  # the same person, seen twice
+        elif first is None and large.score >= _SUBJECT_SCORE:
+            loser = small if second is not None or small.score < _SUBJECT_SCORE else None
+        elif second is None and small.score >= _SUBJECT_SCORE:
+            loser = large
+        # The full-frame pose pass is no evidence against a subject only a local crop could find.
+        if loser is not None and loser.local is None:
+            dropped.add(id(loser))
+    return [item for item in detections if id(item) not in dropped]
 
 
 def _valid_point(point) -> tuple[float, float] | None:
@@ -234,7 +315,14 @@ def _needs_local_retry(detections: list[_Detection], point) -> bool:
     return found is not None and found[0] == "off"
 
 
-def _local_crops(size: tuple[int, int], point) -> list[tuple[int, int, int, int]]:
+def _cut_by_crop(box: np.ndarray, crop: tuple[int, int, int, int], size: tuple[int, int]) -> bool:
+    """Whether a crop-normalised box ends at a crop border that is not a photo border."""
+    limits = (crop[0] > 0, crop[1] > 0, crop[2] < size[0], crop[3] < size[1])
+    gaps = (box[0], box[1], 1 - box[2], 1 - box[3])
+    return any(inner and gap <= 0.015 for inner, gap in zip(limits, gaps, strict=True))
+
+
+def _local_crops(size: tuple[int, int], point, shares=_LOCAL_SHARES) -> list[tuple[int, int, int, int]]:
     """Complete square crops centred as closely as possible on the AF point, smaller first."""
     width, height = size
     centre = _valid_point(point)
@@ -242,7 +330,7 @@ def _local_crops(size: tuple[int, int], point) -> list[tuple[int, int, int, int]
         return []
     x, y = centre
     found = []
-    for share in _LOCAL_SHARES:
+    for share in shares:
         side = max(1, min(round(max(width, height) * share), width, height))
         left = max(0, min(width - side, round(x * width - side / 2)))
         top = max(0, min(height - side, round(y * height - side / 2)))
@@ -302,8 +390,12 @@ def _merge_recovered(detections: list[_Detection], candidate: _Detection) -> boo
     return True
 
 
-def _decode(output: np.ndarray, geometry: _Geometry, *, pose: bool = False) -> list[_Detection]:
+def _decode(
+    output: np.ndarray, geometry: _Geometry, *, pose: bool = False, floor: float | None = None
+) -> list[_Detection]:
     rows = output[0].T
+    if floor is None:
+        floor = _POSE_SCORE if pose else _CANDIDATE_SCORE
     probabilities = rows[:, 4:5] if pose else rows[:, 4:]
     classes = np.argmax(probabilities, axis=1)
     scores = np.max(probabilities, axis=1)
@@ -313,7 +405,7 @@ def _decode(output: np.ndarray, geometry: _Geometry, *, pose: bool = False) -> l
         & (probabilities >= 0).all(axis=1)
         & (probabilities <= 1).all(axis=1)
         & (rows[:, 2:4] > 0).all(axis=1)
-        & (scores >= (_POSE_SCORE if pose else _CANDIDATE_SCORE))
+        & (scores >= floor)
     )
     indices = np.flatnonzero(valid)
     # Clip/filter before capping so predictions entirely in padding cannot starve
@@ -388,7 +480,8 @@ class SubjectRecognizer:
     """One recognizer per scan; sessions are reused and may be called from several threads.
 
     Both local model files are required. The detector is loaded once at construction;
-    the pose session is loaded only on the first dominant-person image. Each CPU
+    the pose session is loaded only on the first image that needs it (a dominant person, or
+    person boxes inside each other). ``accel`` may add a hardware session. Each CPU
     session uses two intra-op threads and one sequential inter-op thread.
     """
 
@@ -432,6 +525,7 @@ class SubjectRecognizer:
                 raise ValueError("expected one input and one output")
             self._check_metadata(inputs[0], (1, 3, _SIZE, _SIZE))
             self._check_metadata(outputs[0], (1, channels, 8400))
+            session = accel.wrap(self._ort, str(path), options, session, (1, 3, _SIZE, _SIZE))
             return session, inputs[0].name
         except Exception as exc:
             raise RuntimeError(f"Cannot load subject recognition model {path}: {exc}") from exc
@@ -470,13 +564,33 @@ class SubjectRecognizer:
                 self._pose, self._pose_input = self._load_session("pose.onnx", 56)
             return self._pose, self._pose_input
 
+    def _poses(self, tensor: np.ndarray, geometry: _Geometry) -> list[_Detection]:
+        session, name = self._pose_session()
+        return _decode(self._run(session, name, tensor, 56), geometry, pose=True, floor=_POSE_HINT)
+
+    @staticmethod
+    def _whole_subject(detections: list[_Detection], part: _Detection, centre) -> _Detection | None:
+        """The best uncertain full-frame box of the same category around a cut-off local box."""
+        x, y = centre
+        found = [
+            item for item in detections
+            if item.local is None and _subject(item.class_id) == _subject(part.class_id)
+            and item.box[0] <= x <= item.box[2] and item.box[1] <= y <= item.box[3]
+            and _inside(part.box, item.box) >= _NESTED
+        ]
+        return max(found, key=lambda item: item.score, default=None)
+
     def _local_retry(self, image: Image.Image, detections: list[_Detection], point) -> tuple[int, int, bool]:
-        """Run at most two detector passes on AF-centred crops and merge accepted boxes.
+        """Run two detector passes on AF-centred crops and merge accepted boxes.
 
         Returns (recovered boxes remaining, detector passes, failed).  Only person/aircraft/car/animal
         detections at the normal confident threshold whose full-image box contains the AF
         point are eligible; generic COCO objects (e.g. a hot dog in coloured smoke) cannot
         become a recovered subject.
+
+        A box that ends at the crop's own border is only the part of the subject the crop
+        shows. A complete box is preferred: from either crop, from a weak full-frame box
+        around the part, or from one wider pass. The cut box is the last resort.
         """
         if not _needs_local_retry(detections, point):
             return 0, 0, False
@@ -484,7 +598,12 @@ class SubjectRecognizer:
         size = image.size
         passes = 0
         failed = False
-        for crop in _local_crops(size, centre):
+        complete = False
+        partial: _Detection | None = None
+        crops = _local_crops(size, centre)
+        wide = [crop for crop in _local_crops(size, centre, (_WIDE_SHARE,)) if crop not in crops]
+        while crops:
+            crop = crops.pop(0)
             try:
                 local_image = image.crop(crop)
                 tensor, geometry = _letterbox(local_image)
@@ -503,9 +622,24 @@ class SubjectRecognizer:
                 detection.box = box
                 # Keep the genuine local box/tensor for pose matching if this person wins.
                 detection.local = (tensor, geometry, local_box, crop)
+                if _cut_by_crop(local_box, crop, size):
+                    partial = detection  # later crops are larger and show more of it
+                    continue
+                complete = True
                 _merge_recovered(detections, detection)
+            if crops or complete or partial is None:
+                continue
+            whole = self._whole_subject(detections, partial, centre)
+            if whole is not None:
+                # Two passes agree: the full frame gives the extent, the crop the confidence.
+                whole.score, whole.recovered = partial.score, True
+                complete = True
+            elif wide:
+                crops, wide = wide, []
+        if partial is not None and not complete:
+            _merge_recovered(detections, partial)
         detections.sort(key=lambda detection: detection.weight, reverse=True)
-        recovered = sum(detection.local is not None for detection in detections)
+        recovered = sum(detection.local is not None or detection.recovered for detection in detections)
         return recovered, passes, failed
 
     def classify(self, image: Image.Image, full=None, af_point=None) -> dict:
@@ -514,13 +648,19 @@ class SubjectRecognizer:
         ``af_point`` is the camera's normalised focus location.  When it falls on a
         confident detection, that detection becomes the primary subject before pose and
         local review evidence are computed, so all of them describe the same subject.  If
-        it is clear of every confident box (or none exists), up to two AF-centred crops
+        it is clear of every confident box (or none exists), two or three AF-centred crops
         are re-detected before that choice; recovered people also get local pose output.
         """
         tensor, geometry = _letterbox(image)
         detections = _decode(self._run(self._detector, self._detect_input, tensor, 84), geometry)
         detections.sort(key=lambda detection: detection.weight, reverse=True)
         recovered, local_passes, local_failed = self._local_retry(image, detections, af_point)
+        detections = _merge_classes(detections)
+        poses = None
+        if any(large.score >= _SUBJECT_SCORE for _, large in _nested_people(detections)):
+            poses = self._poses(tensor, geometry)
+            detections = _drop_fragments(detections, poses)
+        detections.sort(key=lambda detection: detection.weight, reverse=True)
         # Select the main subject on serialisable detections, then apply the same move to
         # the internal records that still carry raw pose keypoints.
         ranked = {"detections": [detection.as_dict() for detection in detections]}
@@ -556,13 +696,15 @@ class SubjectRecognizer:
             "note": note,
         }
         if primary == "人物":
-            pose_session, pose_input = self._pose_session()
             if dominant.local is not None:
                 pose_tensor, pose_geometry, pose_box, crop = dominant.local
             else:
                 pose_tensor, pose_geometry, pose_box, crop = tensor, geometry, dominant.box, None
-            poses = _decode(self._run(pose_session, pose_input, pose_tensor, 56), pose_geometry, pose=True)
-            matches = [(float(_iou(pose_box, pose.box[None])[0]), pose) for pose in poses]
+            if poses is None or crop is not None:
+                poses = self._poses(pose_tensor, pose_geometry)
+            matches = [
+                (float(_iou(pose_box, pose.box[None])[0]), pose) for pose in poses if pose.score >= _POSE_SCORE
+            ]
             matches = [(overlap, pose) for overlap, pose in matches if overlap >= 0.35]
             if matches:
                 _, pose = max(matches, key=lambda match: match[0] * match[1].score)

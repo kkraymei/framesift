@@ -37,6 +37,21 @@ def test_nested_boxes_under_the_point_choose_the_smallest_confident_one():
     assert result["detections"][0] is single and result["confidence"] == 0.7
 
 
+def test_a_prop_under_the_point_does_not_replace_the_person_holding_it():
+    person = detection("人物", 0.9, [0.2, 0.1, 0.6, 0.9])
+    tie = detection("领带", 0.8, [0.35, 0.3, 0.4, 0.5])
+    result = subject(person, tie, primary="人物")
+    assert choose_main(result, (0.37, 0.4)) == "af" and result["primary"] == "人物"
+    # Mostly on the person, with the point just beside the person's box.
+    fan = detection("雨伞", 0.8, [0.4, 0.2, 0.7, 0.4])
+    result = subject(person, fan, primary="人物")
+    assert choose_main(result, (0.65, 0.3)) == "af" and result["primary"] == "人物"
+    # A product photographed next to somebody is still the subject.
+    bottle = detection("瓶子", 0.8, [0.7, 0.4, 0.9, 0.9])
+    result = subject(person, bottle, primary="人物")
+    assert choose_main(result, (0.8, 0.6)) == "af" and result["detections"][0] is bottle
+
+
 @pytest.mark.parametrize("point", [None, [], [0.5], [0.05, 0.05], [float("nan"), 0.5], [0.5, "bad"]])
 def test_no_usable_containing_point_keeps_the_size_order(point):
     car = detection("汽车", 0.9, [0.1, 0.1, 0.9, 0.9])

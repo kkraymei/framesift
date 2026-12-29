@@ -71,7 +71,10 @@ class Asset:
         for path in self.paths:
             stat = path.stat()
             values.append((str(path), stat.st_size, stat.st_mtime_ns))
-        return hashlib.sha256(json.dumps([ANALYSIS_VERSION, mode, sensitivity, values]).encode()).hexdigest()
+        # Precise scans now measure half-size RAW development. Only their RAW photos change, so
+        # they carry their own marker and every other cached analysis stays valid.
+        version = f"{ANALYSIS_VERSION}-half" if mode == "precise" and self.raw else ANALYSIS_VERSION
+        return hashlib.sha256(json.dumps([version, mode, sensitivity, values]).encode()).hexdigest()
 
     def as_dict(self) -> dict:
         return {
