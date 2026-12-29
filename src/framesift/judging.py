@@ -10,6 +10,15 @@ are compared axis by axis on the task's important axes: one is suggested over th
 it is nowhere worse and somewhere better. Everything else stays side by side. One visible defect
 is one observation: it is noted on a single axis and only referred to from others.
 
+Three kinds of numbers are shown, none of which needs steps to be equally far apart:
+
+* ``attained``: how many of the task's important axes the photographer graded 3 or 4. A count.
+* ``standing``: pairs won, lost and tied against the comparable photos of the group.
+* ``measurements``: the proxies behind the cues, with their unit, next to the group's median.
+
+They are never added up, weighted, turned into a percentage or used to grade an axis, and a
+count says nothing between photos judged for different tasks.
+
 What the photographer enters is kept per task in ``record["judgement"]["tasks"]``. Levels A–F
 from the earlier trial standards stay beside it untouched; the two scales are not convertible.
 """
@@ -18,9 +27,10 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from statistics import median
 from typing import NamedTuple
 
-from .advice import HARD, NOTHING, advise, burst
+from .advice import HARD, NOTHING, advise, burst, megapixels
 from .composition import summary as composition_summary
 from .fusion import PRINCIPAL
 from .library import UNCONFIRMED, effective_subject, flagged
@@ -59,6 +69,7 @@ KEYS = tuple(axis[0] for axis in AXES)
 GRADES = ("0 未达成", "1 明显受阻", "2 部分达成", "3 达成", "4 增益")
 UNKNOWN, NOT_APPLICABLE = "unknown", "na"  # stored in place of a grade
 STATES = ("通过", "待复核", "修后复核", "不符用途")
+MET = 3  # the grade called 达成
 NO_WARNING = "未见警告"  # the program's best state: finding nothing is not the same as "通过"
 PICK, BESIDE, SPARE, CHECK = "首选", "并列保留", "补充帧", "待复核"
 
@@ -273,6 +284,18 @@ def dominance(first: dict, second: dict) -> tuple[str, list[str]]:
     return ("better", up) if up else ("worse", down) if down else ("same", [])
 
 
+def _compared(record: dict, members, name: str) -> list[tuple[dict, str, list[str]]]:
+    """(other photo, outcome, deciding axes) for those of the group that take part."""
+    own, subject = _values(record, name), effective_subject(record)["primary"]
+    return [
+        (other, *(dominance(own, _values(other, name)) if effective_subject(other)["primary"] == subject
+                  else ("unknown", [])))
+        for other in members or []
+        if other["id"] != record["id"] and not other.get("error") and other.get("mark") != "ignore"
+        and _manual_state(other, name) != "不符用途"
+    ]
+
+
 def suggest(record: dict, members, result: dict) -> tuple[str | None, str]:
     """A revocable suggestion within the group and its reason, from ``judge``'s result for the
     photo. Never a mark, never a rejection. Cheap: of the others it reads only what was entered."""
@@ -289,21 +312,16 @@ def suggest(record: dict, members, result: dict) -> tuple[str | None, str]:
         return BESIDE, "多帧互补，整组保留，不按单张淘汰"
     if group and task.mode == "series":
         return BESIDE, "组照看每张的角色，不选唯一一张"
-    others = [m for m in group if m.get("mark") != "ignore" and _manual_state(m, name) != "不符用途"]
     if state == CHECK:
         return CHECK, "先查证疑点，再参与比较"
-    if not others:
+    results = _compared(record, group, name)
+    if not results:
         return None, "没有同组照片可比较"
     if not declared:
         return BESIDE, "在“逐项评价”里选定用途后，才按重要轴比较"
     own = _values(record, name)
     if waiting := [key for key, value in own.items() if value is None]:
         return BESIDE, "重要轴 " + "、".join(waiting) + " 待你评，先都保留"
-    subject = effective_subject(record)["primary"]
-    results = []
-    for other in others:
-        same = effective_subject(other)["primary"] == subject
-        results.append((other, *(dominance(own, _values(other, name)) if same else ("unknown", []))))
     losing = [(other, axes) for other, outcome, axes in results if outcome == "worse"]
     if losing:
         other, axes = losing[0]
@@ -320,6 +338,115 @@ def suggest(record: dict, members, result: dict) -> tuple[str | None, str]:
     parts += [f"{text} {counts[kind]} 张" for kind, text in
               (("same", "持平"), ("mixed", "各有长短"), ("unknown", "还不能比较")) if counts[kind]]
     return BESIDE, "，".join(parts)
+
+
+# ----- numbers ----------------------------------------------------------------------------------
+class Attained(NamedTuple):
+    met: int  # graded 3 or 4
+    graded: int
+    asked: int  # important axes that apply
+
+    @property
+    def complete(self) -> bool:
+        return 0 < self.asked == self.graded
+
+
+def attained(result: dict, keys=None) -> Attained:
+    """How many axes reach their aim: the important ones, or those of ``keys``."""
+    axes = [a for a in result["axes"] if a["state"] != "not_applicable"
+            and (a["important"] if keys is None else a["key"] in keys)]
+    grades = [a["grade"] for a in axes if a["grade"] is not None]
+    return Attained(sum(g >= MET for g in grades), len(grades), len(axes))
+
+
+class Standing(NamedTuple):
+    won: int
+    lost: int
+    tied: int  # the same grades throughout
+    open: int  # each better somewhere, or not comparable yet
+
+
+def standing(record: dict, members, result: dict) -> Standing | None:
+    """Pairs within the group on the important axes; None where photos are not set against each other."""
+    task = TASKS[result["task"]]
+    if (not result["axes"] or not result["declared"] or task.mode != "single" or record.get("mark") == "ignore"
+            or result["state"] == "不符用途" or any(burst(m).get("bracket") is not None for m in members or [])):
+        return None
+    outcomes = [outcome for _, outcome, _ in _compared(record, members, result["task"])]
+    if not outcomes:
+        return None
+    won, lost, tied = (outcomes.count(kind) for kind in ("better", "worse", "same"))
+    return Standing(won, lost, tied, len(outcomes) - won - lost - tied)
+
+
+class Measure(NamedTuple):
+    text: str  # "主体细节 41.2 · 同组第 1／3"
+    note: str  # what was measured, and what it can't tell
+
+
+def _exposed(key: str):
+    def read(record):
+        value = (evidence(record).get("exposure") or {}).get(key)
+        return None if value is None else value * 100
+    return read
+
+
+def _fine_detail(record):
+    review = evidence(record)
+    return review.get("detail") if (review.get("subject_pixels") or 0) >= 48 else None
+
+
+def _share(record):
+    area = evidence(record).get("area")
+    return None if area is None else area * 100
+
+
+# axis -> [(name, how to read it, format, whether more of it can be ranked within a group)], note
+_MEASURES = {
+    "E2": ([("主体占画面", _share, "{:.1f}%", False)], "主体框占画面的面积，大小本身不分好坏"),
+    "E3": ([("主体明暗差", lambda r: (r.get("appearance") or {}).get("light"), "{:+.1f} EV", False)],
+           "主体与背景的平均亮度差，按预览的 8 位值估算"),
+    "T1": ([("主体细节", _fine_detail, "{:.1f}", True)],
+           "关键区域的边缘细节，0–100 的相对值，只宜同组比较；锐化和噪声也会抬高它"),
+    "T2": ([("拖影方向比", lambda r: (evidence(r).get("directional") or [None])[0], "{:.2f}", False)],
+           "最弱方向与最强方向的边缘清晰度之比，越低越像有方向的拖影；拖影也可能是有意的"),
+    "T3": ([("主体过亮", _exposed("high"), "{:.1f}%", False), ("过暗", _exposed("low"), "{:.1f}%", False)],
+           "主体里接近纯白和纯黑的像素比例，只看预览，不代表 RAW"),
+    "T4": ([("噪声估计", lambda r: evidence(r).get("noise"), "{:.1f}", False)],
+           "全图细小起伏的中位数（8 位码值），细密纹理也会抬高它；数值低不等于纹理保真"),
+    "T5": ([("色彩丰富度", lambda r: (r.get("appearance") or {}).get("colourful"), "{:.0f}", False)],
+           "Hasler–Süsstrunk 指标，只描述颜色多少，不判断准不准"),
+    "T7": ([("像素", megapixels, "{:.1f} MP", False)], "原图像素，裁切余量由它和输出尺寸决定"),
+}
+
+
+def measurements(record: dict, members=None) -> dict[str, Measure]:
+    """Axis -> what was measured, against the photos of the group with the same subject."""
+    if record.get("error") or not record.get("analysis"):
+        return {}
+    subject = effective_subject(record)["primary"]
+    peers = [m for m in members or [] if m["id"] != record["id"] and not m.get("error") and m.get("analysis")
+             and effective_subject(m)["primary"] == subject]
+    found = {}
+    for axis, (readings, note) in _MEASURES.items():
+        parts = []
+        for name, read, form, ranked in readings:
+            if (own := read(record)) is None:
+                continue
+            text = f"{name} {form.format(own)}"
+            others = [v for m in peers if (v := read(m)) is not None]
+            if others and ranked:
+                text += f" · 同组第 {1 + sum(v > own for v in others)}／{len(others) + 1}"
+            elif others and (middle := form.format(median([own, *others]))) != form.format(own):
+                text += f"（同组中位 {middle}）"
+            parts.append(text)
+        if parts:
+            found[axis] = Measure(" · ".join(parts), note)
+    faces = [f.get("state") for f in evidence(record).get("faces") or []]
+    if seen := [state for state in faces if state in ("未见闭眼", "疑似半闭眼", "疑似闭眼")]:
+        found["E4"] = Measure(f"睁眼 {seen.count('未见闭眼')}／{len(seen)} 张脸",
+                              "只数看得清双眼的脸；闭眼是否有意由你判断")
+    return found
 
 
 # ----- result -----------------------------------------------------------------------------------
@@ -364,6 +491,15 @@ def judge(record: dict, choice: str = "", peers=None) -> dict:
         state, reason, source = manual, "人工判定", "人工"
     return result | {"state": state, "state_reason": reason, "state_source": source, "state_auto": automatic,
                      "fixes": list(problems.values()), "axes": axes, "waiting": False}
+
+
+def progress(result: dict) -> str:
+    """The count for a tile. Until every important axis is graded it says how far that has come,
+    so that an axis without a grade doesn't read as one that failed."""
+    count = attained(result)
+    if not count.graded:
+        return ""
+    return f"达成 {count.met}／{count.asked}" if count.complete else f"已评 {count.graded}／{count.asked}"
 
 
 def badge(result: dict) -> str:

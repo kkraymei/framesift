@@ -24,7 +24,7 @@ _current = "zh"
 _PLURAL = re.compile(r"\{(\d+)\|([^|}]*)\|([^}]*)\}")
 _FIELD = re.compile(r"\{\d*(?::[^}]*)?\}")
 _CJK = re.compile(r"[\u3001-\u301f\u3400-\u9fff\uff01-\uff60]")  # characters and full-width punctuation
-_FILE = re.compile(r"[^。\n]*\.\w{2,5}")  # a file name is never translated
+_FILE = re.compile(r"[^。\n]*\.(?=\w*[^\W\d])\w{2,5}")  # a file name is never translated; "0.60" is a number
 
 
 def current() -> str:

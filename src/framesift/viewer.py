@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QGraphicsScene,
     QGraphicsView,
     QHBoxLayout,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -24,7 +25,7 @@ from . import theme
 from .focus import focus_mask
 from .i18n import tr
 from .icons import paint_icon
-from .widgets import Histogram, label  # noqa: F401  (Histogram re-exported for compatibility)
+from .widgets import ElidedLabel, Histogram, label  # noqa: F401  (Histogram re-exported for compatibility)
 
 # Subject outline colours (RGBA) by category, drawn just outside the subject so its own
 # edges stay visible. Every outline is a thin dashed line so the subject itself stays easy to
@@ -556,10 +557,11 @@ class _Badge(QWidget):
         super().__init__()
         self.mark = ""
         self.rating = 0
-        self.setFixedSize(96, 18)
+        self.setFixedSize(0, 18)
 
     def set_state(self, mark: str, rating: int):
         self.mark, self.rating = mark, rating
+        self.setFixedWidth(12 * rating + (22 if mark else 0))  # an unmarked photo leaves the room to its name
         self.update()
 
     def paintEvent(self, event):
@@ -587,6 +589,8 @@ class PhotoPanel(QFrame):
         self.load_token = 0
         self.candidate = False  # kept in an earlier round, compared again in this one
         self.setObjectName("photoPanel")
+        # Photos are compared at one size, however long the words above them are.
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self.setProperty("active", False)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -601,7 +605,10 @@ class PhotoPanel(QFrame):
         self.number.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.number.hide()
         row.addWidget(self.number)
-        self.title = label(Path(record["primary"]).name)
+        name = Path(record["primary"]).name
+        self.title = ElidedLabel(name, mode=Qt.TextElideMode.ElideMiddle)  # the number at the end tells photos apart
+        self.title.setToolTip(name)
+        self.title.setMinimumWidth(64)
         title_font = QFont(self.title.font())
         title_font.setWeight(QFont.Weight.DemiBold)
         self.title.setFont(title_font)
@@ -611,7 +618,8 @@ class PhotoPanel(QFrame):
         row.addWidget(self.role)
         self.kind = label(record["kind"], "caption")
         row.addWidget(self.kind)
-        self.score = label("", "caption")
+        self.score = ElidedLabel("", "caption")
+        self.score.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self.score.hide()
         row.addWidget(self.score)
         self.badge = _Badge()

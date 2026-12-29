@@ -22,7 +22,7 @@ from .advice import CATEGORY_MARKS
 from .culling import DONE, NEW, REVIEW, ROUND, tally
 from .i18n import say, tr
 from .icons import paint_icon
-from .judging import badge
+from .judging import badge, progress
 from .judging import role as state_role
 from .library import Section, flagged, problem_categories
 from .thumbcache import ThumbnailCache
@@ -61,6 +61,7 @@ class Gallery(QAbstractScrollArea):
         self.cache = cache
         # Set by the window: record -> Library.scores() result.
         self.judge: Callable[[dict], dict] | None = None
+        self.figures = False  # with the judging switch: how many important axes are met
         self.sections: list[Section] = []
         self.show_headers = False
         self.collapsed: set[str] = set()
@@ -646,6 +647,8 @@ class Gallery(QAbstractScrollArea):
         rating = record.get("rating", 0)
         meta_top = text_top + 19
         kind = record.get("kind", "")
+        if self.figures and self.judge is not None and (count := progress(self.judge(record))):
+            kind += f" · {say(count)}"
         painter.setFont(theme.font(theme.FONT_CAPTION))
         kind_width = QFontMetrics(painter.font()).horizontalAdvance(kind)
         star = 11

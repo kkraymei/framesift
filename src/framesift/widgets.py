@@ -64,8 +64,9 @@ class ElidedLabel(QLabel):
         painter = QPainter(self)
         painter.setFont(self.font())
         painter.setPen(self.palette().color(self.foregroundRole()))
-        text = self.fontMetrics().elidedText(self.text(), self.mode, self.width())
-        painter.drawText(self.rect(), int(self.alignment() | Qt.AlignmentFlag.AlignVCenter), text)
+        room = self.contentsRect()
+        text = self.fontMetrics().elidedText(self.text(), self.mode, room.width())
+        painter.drawText(room, int(self.alignment() | Qt.AlignmentFlag.AlignVCenter), text)
 
 
 class AdaptiveBar(QWidget):
@@ -101,6 +102,24 @@ def link_button(text: str, tip: str = "") -> QPushButton:
     widget.setProperty("link", True)
     widget.setCursor(Qt.CursorShape.PointingHandCursor)
     return widget
+
+
+class Disclosure(QPushButton):
+    """Shows or hides the part below it. The words stay the same, only the chevron turns."""
+
+    def __init__(self, text: str = "", tip: str = ""):
+        super().__init__(text)
+        self.setCheckable(True)
+        self.setToolTip(tip)
+        self.setProperty("disclosure", True)
+        self.setIconSize(QSize(12, 12))
+        self.toggled.connect(self._turn)
+        theme.theme.changed.connect(self._turn)
+        self._turn()
+
+    def _turn(self, *_):
+        self.setIcon(icon("chevron.down" if self.isChecked() else "chevron.right", "secondary"))
+        self.setAccessibleDescription(tr("已展开") if self.isChecked() else tr("已收起"))
 
 
 def set_accent(widget: QPushButton, icon_name: str | None, accent: bool) -> None:
@@ -248,6 +267,14 @@ class Card(QFrame):
         return layout
 
 
+def paint_focus(widget: QWidget, painter: QPainter, radius: float):
+    """The accent ring that shows where the keyboard is; it appears with Tab, not on a click."""
+    if widget.hasFocus():
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(theme.current().q("accent"), 2))
+        painter.drawRoundedRect(QRectF(widget.rect()).adjusted(1, 1, -1, -1), radius, radius)
+
+
 class SegmentedControl(QWidget):
     """Apple-style segmented control. ``changed`` emits the data of the chosen segment."""
 
@@ -353,6 +380,87 @@ class SegmentedControl(QWidget):
             painter.setFont(font)
             painter.setPen(p.q("label" if self.isEnabled() else "tertiary"))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        paint_focus(self, painter, 7)
+
+
+class GradeControl(SegmentedControl):
+    """Grades 0–4, "can't tell" and "doesn't apply" side by side: one click instead of a menu.
+    Clicking the chosen one again takes it back, as with the stars. Nothing chosen is None."""
+
+    SEGMENT = 20
+
+    def __init__(self, name: str, unknown, not_applicable, parent=None):
+        super().__init__([*((str(n), n) for n in range(5)), ("?", unknown), ("–", not_applicable)], parent)
+        self.setAccessibleName(name)
+        self.setMinimumHeight(24)
+        self.setFixedWidth(self.SEGMENT * len(self.segments) + 4)
+        self.set_value(None)
+
+    def set_value(self, value, emit: bool = False):
+        if value is None:
+            self.index = -1
+            self.update()
+        else:
+            super().set_value(value, emit)
+        self._describe()
+
+    def _choose(self, index: int):
+        self.index = -1 if index == self.index else index
+        self.update()
+        self._describe()
+        self.changed.emit(self.value())
+
+    def _describe(self):
+        self.setAccessibleDescription(self.tips[self.index] if 0 <= self.index < len(self.tips) else tr("待你评"))
+
+    def mousePressEvent(self, event):
+        index = self._at(event.position())
+        if index >= 0 and self.isEnabled():
+            self._choose(index)
+
+    def keyPressEvent(self, event):
+        """Digits belong to the grade while it has the focus; elsewhere 0–3 mark the photo."""
+        if event.text() in ("0", "1", "2", "3", "4") and not event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier:
+            if int(event.text()) != self.index:
+                self._choose(int(event.text()))
+        elif event.key() in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete):
+            if self.index >= 0:
+                self._choose(self.index)
+        else:
+            super().keyPressEvent(event)
+            self._describe()
+
+
+class Metrics(QWidget):
+    """A few figures side by side, each with what it counts underneath."""
+
+    def __init__(self, count: int):
+        super().__init__()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 2, 0, 2)
+        row.setSpacing(8)
+        self.columns = []
+        for _ in range(count):
+            column = QWidget()
+            stack = QVBoxLayout(column)
+            stack.setContentsMargins(0, 0, 0, 0)
+            stack.setSpacing(0)
+            value, name = label("", "figure"), label("", "caption", wrap=True)
+            value.setFixedHeight(26)  # digits alone are lower than digits next to Chinese characters
+            stack.addWidget(value)
+            stack.addWidget(name)
+            row.addWidget(column, 1, Qt.AlignmentFlag.AlignTop)
+            self.columns.append((column, value, name))
+
+    def set_values(self, values: list[tuple[str, str, str]]):
+        """(figure, what it counts, explanation) per column; missing ones are hidden."""
+        for index, (column, value, name) in enumerate(self.columns):
+            column.setVisible(index < len(values))
+            if index < len(values):
+                value.setText(values[index][0])
+                name.setText(values[index][1])
+                column.setToolTip(values[index][2])
+        self.setVisible(bool(values))
 
 
 class StarRating(QWidget):
@@ -368,6 +476,7 @@ class StarRating(QWidget):
         self._mixed = False
         self.setMouseTracking(True)
         self.setFixedSize(size * 5 + 4 * 4, size + 4)
+        self.setAccessibleName(tr("我的星级"))
         self.setToolTip(keys(tr("点击星标评分；再次点击当前星级可清除评分。快捷键 Ctrl+0–5")))
         theme.theme.changed.connect(self.update)
 

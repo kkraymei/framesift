@@ -233,7 +233,7 @@ class Studio(QDialog):
         bar.setSpacing(8)
         bar.addWidget(rate)
         bar.addStretch()
-        compare = button(tr("对比所选"), "compare", accent=True)
+        compare = button(tr("对比"), "compare", accent=True)
         compare.clicked.connect(self.compare)
         bar.addWidget(compare)
         layout.addLayout(bar)

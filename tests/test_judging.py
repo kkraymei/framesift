@@ -8,6 +8,8 @@ import re
 import numpy as np
 import pytest
 from PIL import Image
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from test_ui import application, drain, four, make_scene  # noqa: F401  (shared fixtures)
 
 from framesift import appearance, i18n, scanner
@@ -17,6 +19,7 @@ from framesift.judging import (
     BESIDE,
     CHECK,
     KEYS,
+    MET,
     NO_WARNING,
     NOT_APPLICABLE,
     PICK,
@@ -24,11 +27,16 @@ from framesift.judging import (
     SPARE,
     TASKS,
     UNKNOWN,
+    Standing,
+    attained,
     badge,
     dominance,
     judge,
+    measurements,
+    progress,
     recorded,
     role,
+    standing,
     suggest,
     task_for,
     with_entries,
@@ -324,6 +332,124 @@ def test_alternatives_name_the_cleanest_photo_first():
     assert [r["id"] for r in library.peers_without("a", {"closed"})] == ["c", "b"]
 
 
+def assessed(identity, task=TASK, mark="", **grades):
+    return photo(id=identity, mark=mark, judgement={"tasks": {task: {"scale": SCALE, **grades}}})
+
+
+def test_the_count_covers_the_important_axes_and_never_adds_grades():
+    important = TASKS[TASK].important  # E2 E4 T1 T2
+    barely = judge(assessed("a", E2=3, E4=3, T1=3, T2=3), TASK)
+    fully = judge(assessed("a", E2=4, E4=4, T1=4, T2=4), TASK)
+    assert attained(barely) == attained(fully) == (4, 4, len(important)) and MET == 3
+    assert progress(barely) == "达成 4／4"
+    part = judge(assessed("a", E2=3, E4=UNKNOWN, T1=2, T3=4), TASK)
+    assert attained(part) == (1, 2, 4), "T3 doesn't matter here, and what can't be told is no grade"
+    assert progress(part) == "已评 2／4", "an axis without a grade must not read as one that failed"
+    assert attained(judge(assessed("a", E2=3, E4=NOT_APPLICABLE, T1=3, T2=3), TASK)) == (3, 3, 3)
+    assert progress(judge(photo(), TASK)) == ""
+    assert attained(judge(photo(), "多帧合成素材")).asked == 0
+
+
+def test_standing_counts_pairs_and_leaves_out_what_is_not_comparable():
+    best, same, worse = (assessed(i, E2=3, E4=3, T1=g, T2=3) for i, g in (("a", 4), ("b", 4), ("c", 2)))
+    mixed = assessed("d", E2=4, E4=3, T1=1, T2=3)
+    waiting = assessed("e", E2=3)
+    gone = assessed("f", mark="ignore", E2=0, E4=0, T1=0, T2=0)
+    group = [best, same, worse, mixed, waiting, gone]
+    assert standing(best, group, judge(best, TASK)) == Standing(won=1, lost=0, tied=1, open=2)
+    assert standing(worse, group, judge(worse, TASK)) == Standing(won=0, lost=2, tied=0, open=2)
+    assert standing(gone, group, judge(gone, TASK)) is None
+    assert standing(best, [best], judge(best, TASK)) is None
+    assert standing(best, group, judge(best)) is None, "without a declared purpose nothing is compared"
+    series = judge(assessed("a", "组照与叙事", E1=4, E5=4), "组照与叙事")
+    assert standing(best, group, series) is None
+
+
+def test_measurements_have_a_unit_a_group_and_stay_out_of_the_grades():
+    record = photo(detail=60, area=0.2, id="a")
+    record["subject"]["review"]["exposure"].update(high=0.031, low=0.0)
+    group = [record, photo(detail=70, area=0.1, id="b"), photo(detail=20, area=0.1, id="c"),
+             photo(detail=99, primary="人物", id="d"), photo(detail=99, pixels=20, id="e")]
+    found = measurements(record, group)
+    assert found["T1"].text == "主体细节 60.0 · 同组第 2／3", "another subject and a tiny one are not comparable"
+    assert found["E2"].text == "主体占画面 20.0%（同组中位 15.0%）"
+    assert found["T3"].text == "主体过亮 3.1% · 过暗 0.0%"
+    assert found["T7"].text == "像素 60.2 MP", "the same for the whole group, so not repeated"
+    assert "T6" not in found and "E1" not in found and "E5" not in found
+    assert measurements(record)["T1"].text == "主体细节 60.0"
+    assert measurements(record | {"error": "x"}) == {}
+    assert all(axis["grade"] is None for axis in judge(record, TASK)["axes"])
+    faces = [{"state": s, "score": 50} for s in ("未见闭眼", "疑似闭眼", "遮挡或角度待查")]
+    assert measurements(photo(primary="人物", faces=faces))["E4"].text == "睁眼 1／2 张脸"
+
+
+def test_measurements_are_translated():
+    record = photo(id="a")
+    record["subject"]["review"].update(noise=2.0, directional=[0.6, 30], exposure={"high": 0.01, "low": 0.02})
+    record["appearance"] = {"version": appearance.VERSION, "colourful": 30.0, "light": 0.5}
+    other = photo(detail=20, area=0.4, id="b", faces=[{"state": "未见闭眼"}])
+    other["metadata"] = {"原始像素": "3000 × 2000"}
+    other["subject"]["review"].update(noise=9.0, directional=[0.2, 30], exposure={"high": 0.3, "low": 0.5})
+    other["appearance"] = {"version": appearance.VERSION, "colourful": 90.0, "light": -2.5}
+    i18n.use("en")
+    try:
+        for own in (record, other):
+            for members in ([], [record, other]):
+                for measure in measurements(own, members).values():
+                    assert not re.search(r"[\u3400-\u9fff（）／]", i18n.say(measure.text) + i18n.say(measure.note)), measure
+        assert i18n.say("达成 2／4") == "Met 2/4" and i18n.say("已评 1／4") == "Graded 1/4"
+    finally:
+        i18n.use("zh")
+
+
+def test_grades_take_one_click_or_key(application, four):  # noqa: F811
+    window, identities = four
+    inspector, record = window.inspector, window.by_id[four[1][0]]
+    window.judging_button.setChecked(True)
+    window.set_judging_task(TASK)
+    window.gallery.select([identities[0]], identities[0])
+    drain(application, window)
+    box = inspector.axis_boxes["E2"]
+
+    def grades():
+        return {k: v for k, v in (record.get("judgement") or {}).get("tasks", {}).get(TASK, {}).items() if k != "scale"}
+
+    pick(box, 3)
+    assert grades() == {"E2": 3} and "3" in box.accessibleDescription() and box.accessibleName().startswith("E2")
+    pick(box, 3)
+    assert grades() == {} and box.value() is None, "clicking the chosen grade again takes it back"
+    QTest.keyClick(box, Qt.Key.Key_4)
+    assert grades() == {"E2": 4} and not record.get("mark")
+    QTest.keyClick(box, Qt.Key.Key_2)
+    QTest.keyClick(box, Qt.Key.Key_2)
+    assert grades() == {"E2": 2} and not record.get("mark"), "a digit in a grade doesn't mark the photo"
+    QTest.keyClick(box, Qt.Key.Key_Backspace)
+    assert grades() == {}
+
+
+def test_only_the_axes_that_decide_are_unfolded(application, four):  # noqa: F811
+    window, identities = four
+    inspector = window.inspector
+    window.judging_button.setChecked(True)
+    window.gallery.select([identities[0]], identities[0])
+    for task in (TASK, "风景与低照度"):
+        window.set_judging_task(task)
+        drain(application, window)
+        shown = [key for key, row in inspector.axis_rows.items() if row.isVisibleTo(inspector)]
+        assert shown == list(TASKS[task].important)
+    inspector.axes_toggle.click()
+    assert all(row.isVisibleTo(inspector) for row in inspector.axis_rows.values())
+    assert window.store.get_setting("axes_shown") is True
+    pick(inspector.axis_boxes["E2"], 3)
+    assert inspector.metrics.columns[0][1].text() == "1/3" and inspector.metrics.columns[1][1].text() == "1/3"
+
+
+def pick(box, value):
+    """Click the segment as a person would."""
+    index = next(i for i, (_, data) in enumerate(box.segments) if data == value)
+    QTest.mouseClick(box, Qt.MouseButton.LeftButton, pos=box._rects()[index].center().toPoint())
+
+
 def test_grading_in_the_inspector(application, four, tmp_path):  # noqa: F811
     window, identities = four
     inspector = window.inspector
@@ -343,8 +469,8 @@ def test_grading_in_the_inspector(application, four, tmp_path):  # noqa: F811
     assert window.store.get_setting("judging_genre") == "漫展人像"
     record = window.by_id[identities[0]]
     for key, value in (("E1", 0), ("T5", NOT_APPLICABLE), ("E2", UNKNOWN)):
-        choose(inspector.axis_boxes[key], value)
-        assert inspector.axis_boxes[key].currentData() == value
+        pick(inspector.axis_boxes[key], value)
+        assert inspector.axis_boxes[key].value() == value
     choose(inspector.state_box, "通过")
     expected = {"tasks": {"漫展人像": {"scale": SCALE, "E1": 0, "T5": "na", "E2": "unknown", "state": "通过"}}}
     assert record["judgement"] == expected
@@ -356,9 +482,10 @@ def test_grading_in_the_inspector(application, four, tmp_path):  # noqa: F811
     with target.open(encoding="utf-8-sig", newline="") as file:
         row = next(r for r in csv.DictReader(file) if r["交付状态"] == "通过")
     assert row["评价用途"] == "漫展人像" and row["逐项评价"] == "E1=0 E2=? T5=n/a"
+    assert (row["重要轴数"], row["重要轴已评"], row["重要轴达成"]) == ("4", "1", "0")
 
     choose(inspector.task_box, TASK)
-    assert inspector.axis_boxes["E1"].currentData() is None, "grades belong to the task they were made for"
+    assert inspector.axis_boxes["E1"].value() is None, "grades belong to the task they were made for"
     choose(inspector.task_box, "漫展人像")
     window.compare_selected()
     drain(application, window)
