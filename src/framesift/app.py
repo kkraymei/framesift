@@ -49,6 +49,7 @@ from .glass import supported as glass_supported
 from .i18n import LANGUAGES, SYSTEM, current, resolve, say, tr
 from .icons import icon
 from .inspector import Inspector
+from .judging import recorded
 from .library import FLAG_NAMES, SORTS, Filters, Library, Section, effective_subject, flagged, view_title
 from .models import MARKS, from_record
 from .review import technical
@@ -175,7 +176,7 @@ class MainWindow(QMainWindow):
         self._shortcuts()
         self._restore()
         self.judging_button.setChecked(bool(self.store.get_setting("judging", False)))
-        self.set_judging(self.judging_button.isChecked())  # usability is shown either way
+        self.set_judging(self.judging_button.isChecked())  # the state is shown either way
         if MACOS:
             # macOS gives first focus to a text field, so 1/2/3 would type into the search
             # box of a freshly opened window instead of marking photos.
@@ -289,7 +290,7 @@ class MainWindow(QMainWindow):
         self.inspector.subjectChosen.connect(self._save_subject_override)
         self.inspector.dismissToggled.connect(self.toggle_dismiss)
         self.inspector.judgementEdited.connect(self.save_judgement)
-        self.inspector.genreChanged.connect(self.set_judging_genre)
+        self.inspector.taskChanged.connect(self.set_judging_task)
         self.inspector.tag_button.clicked.connect(lambda: self.edit_tags(self._targets()))
         self.tag_button = self.inspector.tag_button
         self.alternative_button = self.inspector.alternative_button
@@ -386,7 +387,7 @@ class MainWindow(QMainWindow):
             row.addSpacing(6)
 
         self.judging_button = tool_button(
-            "gauge", tr("显示技术评分：按赛事评审项目和画质研究，从焦点、光色、完整性和构图四项评价照片。可用度始终显示，不受此开关影响。"),
+            "gauge", tr("逐项评价：表达 5 轴、技术 7 轴，由你评档，程序给线索，同组逐轴比较，不设总分。交付状态始终显示，不受此开关影响。"),
             checkable=True,
         )
         self.judging_button.toggled.connect(self.set_judging)
@@ -1927,23 +1928,22 @@ class MainWindow(QMainWindow):
         self._after_annotation()
         self.inspector.show_records(self.inspector.records, record)
 
-    # ----- scores -----------------------------------------------------------------------------
+    # ----- judgement --------------------------------------------------------------------------
     def set_judging(self, shown: bool):
-        """Show the technical score beside the usability, which is always there (judging.py); remembered."""
+        """Show the axes in the inspector; state and suggestion are always there (judging.py). Remembered."""
         self.store.set_setting("judging", bool(shown))
-        genre = self.store.get_setting("judging_genre", "")
-        self.inspector.judging, self.inspector.genre = bool(shown), genre
+        task = self.store.get_setting("judging_genre", "")  # setting name from the first standard
+        self.inspector.judging, self.inspector.task = bool(shown), task
         self.inspector.scores = self.gallery.judge = self.compare.judge = self.library.scores
-        self.gallery.show_technical = self.compare.show_technical = bool(shown)
-        self.library.judging_genre = genre
+        self.library.judging_task = task
         self.compare.refresh_badges()
         self.gallery.viewport().update()
         self._show_inspector_again()
 
-    def set_judging_genre(self, genre: str):
-        self.store.set_setting("judging_genre", genre)
+    def set_judging_task(self, task: str):
+        self.store.set_setting("judging_genre", task)
         self.set_judging(self.judging_button.isChecked())
-        if self.filters.sort in ("score", "usable"):
+        if self.filters.sort == "score":
             self.refresh_gallery()
 
     def save_judgement(self, value: dict):
@@ -1953,6 +1953,7 @@ class MainWindow(QMainWindow):
         self.store.set_judgement(record["id"], value or None)
         record["judgement"] = dict(value)
         self.gallery.viewport().update()
+        self.compare.refresh_badges()
         if self.filters.sort == "score" and not self.comparing:
             self.refresh_gallery()
         self._show_inspector_again()
@@ -2269,9 +2270,10 @@ class MainWindow(QMainWindow):
                     tr("备注"): r.get("note", ""),
                     tr("星级"): r.get("rating", 0),
                     tr("自定义标签"): r.get("tags", ""),
-                    tr("可用度"): self.library.scores(r)["usability"],
-                    tr("可用结论"): say(self.library.scores(r)["usable"]),
-                    tr("技术评分"): self.library.scores(r)["technical"],
+                    tr("交付状态"): say((judged := self.library.scores(r))["state"]),
+                    tr("评价用途"): say(judged["task"]),
+                    tr("同组建议"): say(judged["suggestion"] or ""),
+                    tr("逐项评价"): recorded(judged),
                     tr("初筛参考分"): technical(r),
                     tr("质量提示"): " | ".join(say(FLAG_NAMES[k]) for k in flagged(r)),
                     tr("分析来源"): say(r.get("source", "")),

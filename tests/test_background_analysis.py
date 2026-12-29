@@ -105,7 +105,8 @@ def test_culling_works_while_subjects_are_analysed(application, photos, tmp_path
     window.note.setPlainText("手")
     window._flush_note()
     assert window.background is not None and not first["subject"]
-    assert window.background_button.isVisible() and "后台分析" in window.background_button.text()
+    wait(application, window.background_button.isVisible)  # appears with the first progress report
+    assert "后台分析" in window.background_button.text()
     recognizer.gate.set()
     drain(application, window)
     assert all(r["subject"]["primary"] == "飞机" and not r["deferred"] for r in window.records)

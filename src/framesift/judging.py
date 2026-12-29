@@ -1,386 +1,393 @@
-"""Two scores after PHOTO_JUDGING_STANDARD.md (trial standard 2.0).
+"""Judgement after PHOTO_EVALUATION_BENCHMARK.md and PHOTO_TECHNICAL_BENCHMARK.md (1.1.0).
 
-``usability``, always shown: can this photo be used, and with how much work. It starts at
-100 and loses points only for what the advice (advice.py) found, so the number and the
-suggestions always tell the same story. Within one kind of problem the worst finding counts
-and the rest add little; a missed focus is not punished once per symptom.
+Twelve axes: E1–E5 for what a photo says, T1–T7 for what its delivery loses. A grade (0–4) is
+the photographer's, made for one task. The program never grades: its measurements are proxies,
+so it only leaves a cue on an axis ("look here" or "nothing seen") and says what it can't know.
+Unknown stays unknown; it is never filled in with a middle value.
 
-``technical``, shown on request: how good the photo is technically, on four axes that photo
-competitions judge and research has shown to be measurable. Every axis is the weighted mean
-of indicators, each with its measured value. Axes keep the letters of the first standard:
-A focus, B light and colour, C completeness, D composition and emphasis are measured; E
-timing and F expression only a person can judge. They never enter the technical score; once
-both are entered, ``overall`` combines all six.
+Grades are ordinal, so there is no total, no weight and no pass line. Two frames of one group
+are compared axis by axis on the task's important axes: one is suggested over the other only if
+it is nowhere worse and somewhere better. Everything else stays side by side. One visible defect
+is one observation: it is noted on a single axis and only referred to from others.
 
-The curves and weights are this project's own calibration, not a competition's points.
-The photographer's entries (``record["judgement"]``, saved per photo) always win.
+What the photographer enters is kept per task in ``record["judgement"]["tasks"]``. Levels A–F
+from the earlier trial standards stay beside it untouched; the two scales are not convertible.
 """
 
 from __future__ import annotations
 
 import re
-
-import numpy as np
+from pathlib import Path
+from typing import NamedTuple
 
 from .advice import HARD, NOTHING, advise, burst
+from .composition import summary as composition_summary
 from .fusion import PRINCIPAL
-from .library import flagged
+from .library import UNCONFIRMED, effective_subject, flagged
 from .review import evidence
 
-STANDARD = "FrameSift 照片评价标准 · 试行稿 2.0"
+SCALE = "1.1.0"  # version of the benchmarks a grade was made with, stored next to it
+STANDARD = f"FrameSift 照片评价与技术基准 {SCALE}"
+# key, name, what it asks, what the grades mean
 AXES = (
-    ("A", "焦点与动态", "关键部位清晰度、同组相对清晰度、跑焦与抖动"),
-    ("B", "光色与成像", "噪点、反差、曝光、色彩"),
-    ("C", "主体与内容完整性", "必需信息、遮挡、截断"),
-    ("D", "构图与主体突出", "主体与背景的分离、背景简洁、占比与留白"),
-    ("E", "时机与表现力", "表情、动作、互动，由你评"),
-    ("F", "表达与辨识度", "主题、叙事、独特视角，由你评"),
+    ("E1", "意图与内容", "约定的内容或感受能不能读到",
+     "0 必需的对象或事件不可辨；1 要靠猜；2 可辨，但与别的解读竞争；3 能读到；4 某个细节增加了第二层意思"),
+    ("E2", "取景与关系", "边界、重叠、留白和视线路径",
+     "0 切掉了必需的关系；1 关键轮廓混淆；2 可认，但边缘或重叠有干扰；3 布局适合意图；4 能指出布局怎样组织读序"),
+    ("E3", "光色与材质", "明暗、色彩或无彩怎样支持表达",
+     "0 调性掩盖必需线索；1 只有局部可见；2 可读但支持不稳定；3 层次和材质实现意图；4 增加了情绪或关系"),
+    ("E4", "时机与神态", "动作、表情、姿态或事件关系",
+     "0 错过必需的瞬间；1 很难判定动作关系；2 可认，但关键手势部分被挡；3 捕捉到所需瞬间；4 一处呼应让多个要素相连"),
+    ("E5", "组照贡献", "拿掉这张，整组少了什么",
+     "0 与叙事目标抵触；1 价值只靠猜测；2 补充背景，可替代；3 承担说得清的角色；4 改变相邻照片的读法"),
+    ("T1", "目标细节", "约定要看清的字、眼睛或结构",
+     "0 不可辨；1 只剩大轮廓；2 可认，细处不稳；3 按交付尺寸可辨；4 更紧的裁切或第二种尺寸也查过"),
+    ("T2", "运动表现", "冻结或拖影是否达到目的",
+     "0 动作不可读；1 残影使姿态难辨；2 大体方向清楚；3 冻结或有意拖影达到目标；4 主体特征与速度感同时清楚"),
+    ("T3", "明暗层次", "重要区域的层次和剪切",
+     "0 关键层次缺失；1 大片关键部分混同；2 局部层次损失；3 关键区可分；4 极端明暗下仍保住约定细节"),
+    ("T4", "噪声与纹理", "噪声、真实纹理与降噪涂抹",
+     "0 必需纹理被毁；1 只剩粗结构；2 部分细节被遮住；3 目标尺寸下适配；4 低照或裁切后仍能分清真实细纹"),
+    ("T5", "颜色还原", "白平衡和颜色对任务是否可靠",
+     "0 必需的颜色区分失效；1 偏差妨碍识别；2 局部偏移可见；3 按参考或意图稳定；4 困难色或第二种媒介也验证过"),
+    ("T6", "渲染伪影", "压缩、缩放和锐化留下的痕迹",
+     "0 伪影抹掉信息；1 大面积干扰；2 局部妨碍关键区；3 交付条件下不干扰；4 另一种约定用途也查过"),
+    ("T7", "几何与余量", "直线、边缘色散和裁切余量",
+     "0 不满足指定几何或尺寸；1 严重误差；2 部分不满足；3 满足约定输出；4 更严的复用也实证满足"),
 )
-MEASURED = ("A", "B", "C", "D")
-GENRES = {
-    "通用摄影": (20, 15, 15, 15, 20, 15),
-    "漫展人像": (15, 15, 15, 15, 20, 20),
-    "正式合照": (20, 15, 35, 10, 15, 5),
-    "航空摄影": (25, 15, 15, 15, 20, 10),
-    "鸟类及动物": (20, 15, 15, 15, 25, 10),
-}
-AUTO_GENRE = {"飞机": "航空摄影", "动物": "鸟类及动物"}
+KEYS = tuple(axis[0] for axis in AXES)
+GRADES = ("0 未达成", "1 明显受阻", "2 部分达成", "3 达成", "4 增益")
+UNKNOWN, NOT_APPLICABLE = "unknown", "na"  # stored in place of a grade
 STATES = ("通过", "待复核", "修后复核", "不符用途")
-LEVELS = ("0 落空", "1 干扰", "2 达标", "3 良好", "4 突出")
-# Bands follow the wording of PSA's interclub guide (8–9 outstanding, 7 very good, 6 competent,
-# 4–5 several problems or one serious flaw). A resemblance in wording, not a PSA score.
-TIERS = ((80, "突出"), (70, "优良"), (60, "合格"), (40, "有明显缺陷"), (0, "严重不足"))
-SERIOUS, SERIOUS_CAP = 40, 59  # an axis below the first keeps the technical score at the second
-UNCERTAIN = {"unmeasured", "missing", "uncertain", "blocked"}
+NO_WARNING = "未见警告"  # the program's best state: finding nothing is not the same as "通过"
+PICK, BESIDE, SPARE, CHECK = "首选", "并列保留", "补充帧", "待复核"
 
-# ----- usability -------------------------------------------------------------------------------
-USABLE = ((85, "可直接使用"), (65, "基本可用"), (40, "谨慎使用"), (0, "不建议使用"))
-# Share of the usefulness a finding costs. Second value: when a RAW file or an edit can recover part.
-LOSS = {
-    "cut": (0.45, 0.45), "cut_slight": (0.08, 0.08), "member_cut": (0.10, 0.10), "limb_cut": (0.20, 0.20),
-    "missed_focus": (0.50, 0.50), "motion_blur": (0.50, 0.50), "shake": (0.50, 0.50), "blur": (0.50, 0.50),
-    "group_soft": (0.45, 0.45), "soft_subject": (0.30, 0.30), "af_soft": (0.08, 0.08), "noise": (0.12, 0.12),
-    "subject_bright": (0.35, 0.22), "subject_dark": (0.35, 0.22), "subject_dim": (0.08, 0.05),
-    "overexposed": (0.30, 0.18), "underexposed": (0.18, 0.12), "small": (0.40, 0.40), "crop": (0.04, 0.04),
-    "closed": (0.55, 0.55), "half": (0.30, 0.30), "soft_face": (0.25, 0.25),
-    "unmeasured": (0.10, 0.10), "missing": (0.10, 0.10), "uncertain": (0.05, 0.05), "blocked": (0.10, 0.10),
+
+class Task(NamedTuple):
+    """A purpose declares what matters before frames are compared."""
+
+    important: tuple[str, ...]  # axes that decide between comparable frames
+    look: str  # what to look at first
+    beware: str  # what is no defect here
+    skip: tuple[str, ...] = ()  # axes the task does not ask about
+    mode: str = "single"  # single | series | fusion
+    eyes: bool = False  # everyone has to be visible with open eyes
+
+
+# Which axes matter is a FrameSift proposal, not a competition rule or a calibrated priority.
+TASKS = {
+    "通用摄影": Task(("E1", "E2", "E4", "T1"), "先写清给谁看、要看到什么，再比较", "居中、留白、朴素都不扣分"),
+    "漫展人像": Task(("E1", "E2", "E4", "T1"), "神态、姿态、手与道具、角色关系", "闭眼、遮脸、背影、低调可以是有意的"),
+    "正式合照": Task(("E1", "E2", "E4", "T1"), "人数、每个人的眼睛和遮挡", "程序漏检的人脸要人工补查", eyes=True),
+    "航空摄影": Task(("E2", "E4", "T1", "T2"), "姿态、轮廓、标志、与背景的关系", "桨叶拖影、背景拉丝、主体偏侧不是失败"),
+    "鸟类及动物": Task(("E1", "E4", "T1", "T2"), "可辨特征、行为、与环境的关系", "主体小、背景运动不是失败"),
+    "纪实与活动": Task(("E1", "E2", "E4"), "谁与什么发生了关系，前后景交代了什么", "画面真实性不能由像素判断"),
+    "体育与舞台": Task(("E2", "E4", "T2"), "动作阶段、方向、身体与器械的关系", "追焦的背景拖影可以成立"),
+    "风景与低照度": Task(("E2", "E3", "T3"), "层次、光、尺度和时间", "中央地平线、雾、长曝和星轨可以是组织方法"),
+    "建筑与室内": Task(("E2", "T1", "T7"), "结构、立面、物与空间", "透视收敛、正面居中、重复不是过错", ("E4",)),
+    "微距与科学": Task(("E1", "T1", "T3"), "目标结构与焦平面；测量另需尺度", "浅景深可以孤立结构"),
+    "商品与目录": Task(("E1", "E2", "T1"), "约定的面、标志、包装", "创意静物不套用白底要求", ("E4",)),
+    "抽象与实验": Task(("E2", "E3"), "形、节奏、肌理和工艺", "不要求单一主体、写实颜色或水平线", ("T1", "T7")),
+    "组照与叙事": Task(("E1", "E5"), "每张的角色：开场、转折、停顿、收束", "重复可以有意义，最锐的几张不等于完整叙事",
+                  mode="series"),
+    "多帧合成素材": Task((), "曝光或位置互补的整组输入", "单张偏亮、偏暗或偏软仍可能有用", mode="fusion"),
 }
-_CLIPPED = {"overexposed": "highlight_ratio", "underexposed": "shadow_ratio"}
-SEVERE_LOSS = 0.75  # group_soft beyond repair
-NOTE_SHARE = 0.25  # what a remark ("提示") costs of a problem of the same kind
+AUTO_TASK = {"飞机": "航空摄影", "动物": "鸟类及动物"}
+
+MONOCHROME = 4  # colourfulness (appearance.py) below which a photo reads as black and white
+SOFT = {"missed_focus", "soft_subject", "soft_face", "blur", "group_soft"}
+MOTION = {"motion_blur", "shake"}
+EYES = {"closed": "E4", "half": "E4", "blocked": "E1", "missing": "E1", "uncertain": "E1"}
+AXIS_OF = {  # finding (advice.advise key) -> the one axis it is noted on; SOFT and MOTION: see _sharpness_axis
+    "unmeasured": "T1", "noise": "T4", "small": "T7",
+    "cut": "E2", "cut_slight": "E2", "member_cut": "E2", "limb_cut": "E2",
+    "subject_bright": "T3", "subject_dark": "T3", "overexposed": "T3", "underexposed": "T3", **EYES,
+}
+# Findings worded under one key although several flags lead to them.
+_SOURCES = {"soft_subject": {"soft_subject", "soft_target"}, "motion_blur": {"motion_blur", "directional"}}
 
 
-def genre_for(record: dict, choice: str = "") -> str:
-    """The chosen genre, or one from the subject class when ``choice`` is empty (自动)."""
-    if choice in GENRES:
-        return choice
-    subject = record.get("subject_override") or record.get("subject") or {}
-    return AUTO_GENRE.get(subject.get("primary", ""), "通用摄影")
+def task_for(record: dict, choice: str = "") -> tuple[str, bool]:
+    """(task, whether the photographer declared it). Without a choice it is only a guess."""
+    if choice in TASKS:
+        return choice, True
+    return AUTO_TASK.get(effective_subject(record)["primary"], "通用摄影"), False
 
 
-def _chosen_subject(record: dict) -> bool:
-    """Whether the main subject is of a kind people frame a photo around. Any other object (a
-    lamp, the sun read as a ball) may be small without the photo being about it."""
-    subject = record.get("subject_override") or record.get("subject") or {}
-    return subject.get("primary") in PRINCIPAL
+def entries(record: dict, task: str) -> dict:
+    """The photographer's entries for one task: grades by axis key, and maybe ``state``."""
+    return ((record.get("judgement") or {}).get("tasks") or {}).get(task) or {}
 
 
-def _names(items: list[dict]) -> str:
-    return "、".join(dict.fromkeys(re.split("[：，（]", i["title"])[0] for i in items))
-
-
-def _state(items: list[dict]) -> tuple[str, str]:
-    problems = [i for i in items if i["level"] == "问题"]
-    hard = [i for i in problems if i["fix"] == HARD]
-    unsure = [i for i in items if i["key"] in UNCERTAIN or (i["level"] == "问题" and not i["fix"])]
-    fixable = [i for i in problems if i["fix"] not in (HARD, NOTHING, "") and i not in unsure]
-    if hard:
-        return "待复核", f"有后期难以补救的问题（{_names(hard)}），确认是否影响本次用途；确认影响请改为“不符用途”"
-    if unsure:
-        return "待复核", "检测不确定（" + "、".join(dict.fromkeys(i["title"] for i in unsure)) + "），先人工查证"
-    if fixable:
-        return "修后复核", "有可行的修正方案，试修后按同一输出要求重评"
-    return "通过", "未发现影响交付的问题；仍建议按目标尺寸看一遍"
-
-
-def _usability(record: dict, items: list[dict]) -> tuple[int, list[tuple[str, int]]]:
-    """The score and what each kind of finding cost, largest first."""
-    severe = burst(record).get("severe")
-    kinds: dict[str, list[float]] = {}
-    for item in items:
-        if item["fix"] == NOTHING:
-            continue
-        full, eased = LOSS.get(item["key"], (0.0, 0.0))
-        loss = full if item["fix"] in (HARD, "") else eased
-        if item["key"] == "group_soft" and severe:
-            loss = SEVERE_LOSS
-        elif item["key"] == "small" and not _chosen_subject(record):
-            loss *= NOTE_SHARE
-        elif item["key"] in _CLIPPED:
-            # A few lost highlights can be lived with; a frame that is mostly white or black cannot.
-            share = (record.get("analysis") or {}).get(_CLIPPED[item["key"]], 0)
-            loss = max(loss, float(np.interp(share, (0.2, 0.7), (loss, 0.85))))
-        elif item["level"] != "问题" and item["key"] not in UNCERTAIN and full > 0.1:
-            loss *= NOTE_SHARE  # the burst shows it to be the setting, not this photo's mistake
-        if loss:
-            kinds.setdefault(item["category"], []).append(loss)
-    score, costs = 100.0, []
-    for category, losses in kinds.items():
-        losses.sort(reverse=True)
-        loss = min(0.9, losses[0] + 0.2 * sum(losses[1:]))
-        costs.append((category, loss))
-        score *= 1 - loss
-    # Between photos without findings, crisper detail on the subject is still worth a little.
-    detail = evidence(record).get("detail")
-    if detail is not None and "清晰度" not in kinds:
-        score *= 1 - 0.1 * float(np.interp(detail, (30, 50), (1, 0)))
-    return round(score), [(c, round(100 * v)) for c, v in sorted(costs, key=lambda c: -c[1])]
-
-
-def band(score: float, bands) -> str:
-    return next(name for bound, name in bands if score >= bound)
-
-
-# ----- technical -------------------------------------------------------------------------------
-def _part(name: str, value: float, weight: float, text: str) -> dict:
-    return {"name": name, "value": float(np.clip(value, 0, 100)), "weight": weight, "text": text}
-
-
-def _curve(value: float, *points: tuple[float, float]) -> float:
-    return float(np.interp(value, [p[0] for p in points], [p[1] for p in points]))
-
-
-_WHOLE = ((20, 10), (32, 35), (60, 58), (85, 76), (100, 88), (110, 93))  # 32 is the scan's blur limit
-
-
-def _focus(record: dict, flags: set[str]) -> tuple[list[dict], float, str]:
-    review, group = evidence(record), burst(record)
-    detail = review.get("detail")
-    if review.get("box") is None:
-        # A landscape or a scene: there is no key area, so the whole picture is what must be sharp.
-        whole = record.get("analysis") or {}
-        if not whole.get("sharpness") or whole.get("focus_measurable") is False:
-            return [], 100, "没有主体，整图也缺少可测量的细节"
-        parts = [_part("整图清晰度", _curve(whole["sharpness"], *_WHOLE), 1, f"清晰度 {whole['sharpness']:.0f}")]
-        return parts, 35 if "blur" in flags else 100, "疑似整体不清晰" if "blur" in flags else "未识别到主体，按整图清晰度评价"
-    if detail is None or (review.get("subject_pixels") or 0) < 48:
-        return [], 100, "主体在预览中太小，无法测量清晰度"
-    parts = [_part("关键部位清晰度", _curve(detail, (15, 10), (26, 40), (35, 58), (43, 72), (50, 84), (60, 95)), 70,
-                   f"细节 {detail:.0f}")]
-    ratio = group.get("detail_ratio")
-    if ratio is not None:
-        parts.append(_part("同组相对清晰度", _curve(ratio, (0.5, 10), (0.7, 40), (1.0, 75), (1.15, 92)), 30,
-                           f"同组中位数的 {ratio:.0%}"))
-    if "group_soft" in flags and group.get("severe"):
-        return parts, 15, "比同组模糊很多，关键细节难以辨认"
-    blurred = {"missed_focus": "跑焦", "motion_blur": "主体运动模糊", "shake": "机身抖动", "blur": "整体不清晰",
-               "group_soft": "比同组模糊"}
-    if found := flags & set(blurred):
-        return parts, 35, "疑似" + "、".join(sorted(blurred[k] for k in found))
-    if flags & {"soft_subject", "soft_target", "directional", "soft_face"}:
-        return parts, 55, "关键部位细节偏低，但未见明确失焦"
-    return parts, 100, ""
-
-
-# Indicator weights within B are the rank correlations with overall quality that SPAQ (CVPR 2020,
-# table 2) reports for noise, contrast, brightness and colourfulness.
-_IMAGING = {"noise": 0.893, "contrast": 0.874, "exposure": 0.784, "colour": 0.844}
-
-
-def _imaging(record: dict, flags: set[str], keys: set[str]) -> tuple[list[dict], float, str]:
-    review, analysis = evidence(record), record.get("analysis") or {}
-    exposure, look = review.get("exposure") or {}, record.get("appearance") or {}
-    parts = []
-    if review.get("noise") is not None:
-        noise = review["noise"]
-        parts.append(_part("噪点", _curve(noise, (0.7, 94), (1.3, 86), (3, 70), (6, 52), (12, 30), (20, 10)),
-                           _IMAGING["noise"], f"噪声 {noise:.1f}"))
-    counts = np.asarray(analysis.get("luma_histogram") or [], dtype=float)
-    if counts.size == 256 and counts.sum() > 0:
-        share = np.cumsum(counts) / counts.sum()
-        spread = int(np.searchsorted(share, 0.95) - np.searchsorted(share, 0.05))
-        parts.append(_part("反差", _curve(spread, (30, 25), (80, 50), (130, 70), (180, 86), (215, 90), (245, 72)),
-                           _IMAGING["contrast"], f"影调跨度 {spread} 级"))
-    luma = exposure.get("subject", analysis.get("mean_luma"))
-    if luma is not None:
-        tone = _curve(luma, (15, 10), (40, 38), (70, 62), (100, 86), (170, 88), (200, 72), (230, 45), (250, 20))
-        lost = exposure.get("high", analysis.get("highlight_ratio", 0)) + exposure.get("low", analysis.get("shadow_ratio", 0))
-        clipped = _curve(lost, (0, 100), (0.01, 94), (0.05, 72), (0.15, 40), (0.4, 10))
-        parts.append(_part("主体曝光", min(tone, clipped), _IMAGING["exposure"], f"亮度 {luma:.0f} · 截断 {lost:.1%}"))
-    colourful = look.get("colourful")
-    if colourful is not None and colourful >= 4:  # below it is monochrome, where colour is no fault
-        parts.append(_part("色彩", _curve(colourful, (4, 60), (15, 66), (33, 82), (50, 88), (75, 84), (100, 68), (140, 45)),
-                           _IMAGING["colour"], f"色彩丰富度 {colourful:.0f}"))
-    if "subject_dark" in flags and "subject_dark" in keys:
-        return parts, 45, "主体逆光偏暗，层次损失明显"
-    if "subject_bright" in flags:
-        return parts, 45, "主体高光溢出"
-    return parts, 100, ""
-
-
-def _content(record: dict, flags: set[str], items: dict) -> tuple[list[dict], float, str]:
-    if evidence(record).get("box") is None:
-        return [], 100, "未识别到主体，无法判断完整性"
-    value, why = 90, "主体完整，未见出框"
-    if "cut" in flags:
-        value, why = 30, items.get("cut", {}).get("title", "主体被画面裁切")
-    elif "limb_cut" in flags:
-        value, why = 50, "肢体出框或裁在关节"
-    elif flags & {"missing", "blocked"}:
-        return [], 100, "可能有人脸漏检或被遮挡，需人工核对"
-    elif "member_cut" in flags:
-        value, why = 68, "主体完整，另有同类主体出框"
-    elif "cut_slight" in flags:
-        value, why = 72, "主体轻微出框"
-    elif "framed" in items or "closeup" in items or "framing" in items:
-        value, why = 82, "按有意特写或人像景别处理"
-    if flags & {"closed", "half"}:
-        value, why = min(value, 45), "疑似闭眼或半闭眼"
-    return [_part("内容完整", value, 1, why)], 100, ""
-
-
-def _emphasis(record: dict, flags: set[str]) -> tuple[list[dict], float, str]:
-    review, look = evidence(record), record.get("appearance") or {}
-    area, box = review.get("area"), review.get("box")
-    if not area or not box:
-        return [], 100, "未识别到主体，无法估计构图"
-    closeup = ((review.get("completeness") or {}).get("main") or {}).get("closeup")
-    parts = []
-    if review.get("detail") is not None and review.get("background_detail") is not None:
-        gap = review["detail"] - review["background_detail"]
-        # The most discriminative single feature in Luo and Tang (2008), hence the largest weight.
-        parts.append(_part("主体与背景清晰度差", _curve(gap, (-25, 40), (-10, 54), (0, 66), (12, 80), (28, 92)), 30,
-                           f"相差 {gap:+.0f}"))
-    if look.get("background") is not None:
-        colours = look["background"]
-        parts.append(_part("背景简洁", _curve(colours, (0.5, 95), (1.5, 88), (3, 77), (5, 64), (9, 44)), 20,
-                           f"背景用色 {colours:.1f}%"))
-    if look.get("light") is not None:
-        light = abs(look["light"])
-        parts.append(_part("主体与背景明暗差", _curve(light, (0, 56), (0.2, 68), (0.5, 80), (1.0, 90)), 15,
-                           f"相差 {light:.1f} 档"))
-    if not closeup:
-        parts.append(_part("主体占比", _curve(area, (0.003, 20), (0.02, 45), (0.06, 66), (0.15, 84), (0.5, 86), (0.8, 70)), 15,
-                           f"占画面 {area:.0%}"))
-        room = max(0.0, min(box[0], box[1], 1 - box[2], 1 - box[3]))
-        parts.append(_part("四周余地", _curve(room, (0, 62), (0.02, 74), (0.05, 86)), 12, f"最窄处 {room:.0%}"))
-        found = {t["key"] for t in (record.get("composition") or {}).get("types", [])}
-        if (record.get("composition") or {}).get("version"):
-            # Research finds only a weak link between the rule of thirds and liking a photo
-            # (Amirshahi et al. 2014), so placement can add a little and never costs much.
-            known = found - {"space", "fill"}
-            parts.append(_part("构图形式", 86 if known else 68, 8, "有可辨认的构图形式" if known else "未见典型构图形式"))
-    if "small" in flags and _chosen_subject(record):
-        return parts, 35, "主体过小，裁切后像素不足"
-    return parts, 100, ""
-
-
-def _axis(parts: list[dict], cap: float) -> float | None:
-    if not parts:
-        return None
-    return min(cap, sum(p["value"] * p["weight"] for p in parts) / sum(p["weight"] for p in parts))
-
-
-def judge(record: dict, genre: str = "", peers=None) -> dict:
-    """Both scores for one photo; ``genre`` "" picks from the subject. See module docstring."""
+def legacy(record: dict) -> dict[str, int]:
+    """Levels A–F of the trial standards 1.0 and 2.0, shown as they were entered and never converted."""
     manual = record.get("judgement") or {}
-    genre = genre_for(record, manual.get("genre") or genre)
-    weights = dict(zip((a[0] for a in AXES), GENRES[genre], strict=True))
-    result = {
-        "genre": genre, "weights": GENRES[genre], "state": "待复核", "state_reason": "无法读取或尚未分析",
-        "state_source": "自动", "usability": None, "usable": "待复核", "sure": False, "costs": [], "axes": [],
-        "technical": None, "tier": "待复核", "missing": list(MEASURED), "overall": None, "limited": "",
-    }
-    waiting = bool(record.get("deferred")) and not record.get("subject")
-    if record.get("error") or not record.get("analysis") or waiting:
-        if waiting:
-            result.update(state_reason="后台分析中，评分稍后显示", waiting=True)
-        if manual.get("state") in STATES:
-            result.update(state=manual["state"], state_reason="人工判定", state_source="人工")
-        return result
-    dismissed = set(record.get("dismissed") or [])
-    items = [i for i in advise(record, peers) if i["key"] not in dismissed]
-    by_key = {i["key"]: i for i in items}
-    flags = set(flagged(record))
+    return {key: manual[key] for key in "ABCDEF" if _is_grade(manual.get(key))}
 
-    state, reason = _state(items)
-    source = "自动"
-    usability, costs = _usability(record, items)
-    usable = band(usability, USABLE)
-    if manual.get("state") in STATES:
-        state, reason, source = manual["state"], "人工判定", "人工"
-        usable = {"通过": "可直接使用", "修后复核": "修后可用", "不符用途": "不符用途"}.get(state, usable)
-    elif usable == "基本可用" and any(i["level"] == "问题" and i["fix"] not in (HARD, NOTHING, "") for i in items):
-        usable = "修后可用"
-    # Neither the subject nor the whole picture gave a sharpness: clean findings prove little.
-    unknown = evidence(record).get("detail") is None and record["analysis"].get("focus_measurable") is False
-    sure = source == "人工" or not (unknown or any(i["key"] in UNCERTAIN for i in items))
 
-    automatic = {
-        "A": _focus(record, flags), "B": _imaging(record, flags, set(by_key)),
-        "C": _content(record, flags, by_key), "D": _emphasis(record, flags),
-    }
-    axes = []
-    for key, name, hint in AXES:
-        parts, cap, note = automatic.get(key, ([], 100, "由你评价，程序不判断"))
-        measured = _axis(parts, cap)
-        value, origin = measured, "自动" if measured is not None else "待核实"
-        if isinstance(manual.get(key), int) and 0 <= manual[key] <= 4:
-            value, origin = manual[key] * 25.0, "人工"
-        axes.append({"key": key, "name": name, "hint": hint, "weight": weights[key], "value": value, "source": origin,
-                     "auto": measured, "parts": parts, "note": note})
-    counted = [a for a in axes if a["key"] in MEASURED and a["value"] is not None]
-    technical, limited = None, ""
-    # Without focus or without light there is no technical judgement worth a number.
-    if len(counted) >= 2 and any(a["key"] in "AB" for a in counted):
-        technical = sum(a["value"] * a["weight"] for a in counted) / sum(a["weight"] for a in counted)
-        serious = [a for a in counted if a["value"] < SERIOUS]
-        if serious and technical > SERIOUS_CAP:
-            technical, limited = SERIOUS_CAP, "、".join(a["name"] for a in serious)
-        technical = round(technical)
-    overall = None
-    if technical is not None and all(a["value"] is not None for a in axes[len(MEASURED):]):
-        used = [a for a in axes if a["value"] is not None]
-        overall = round(sum(a["value"] * a["weight"] for a in used) / sum(a["weight"] for a in used), 1)
-    result.update(
-        state=state, state_reason=reason, state_source=source, usability=usability, usable=usable, sure=sure,
-        costs=costs, axes=axes, technical=technical, limited=limited, overall=overall,
-        tier="待复核" if technical is None else band(technical, TIERS),
-        missing=[a["key"] for a in axes if a["key"] in MEASURED and a["value"] is None],
-    )
+def with_entries(record: dict, task: str, values: dict) -> dict:
+    """``record["judgement"]`` with the entries of one task replaced, everything else kept."""
+    result = dict(record.get("judgement") or {})
+    tasks = {k: v for k, v in (result.pop("tasks", None) or {}).items() if k != task}
+    if values:
+        tasks[task] = {"scale": SCALE, **values}
+    if tasks:
+        result["tasks"] = tasks
     return result
 
 
-def usability_label(result: dict) -> str:
-    """"92", or "≈78" while something about the photo still has to be checked by eye."""
-    if result["usability"] is None:
-        return "—"
-    return ("" if result["sure"] else "≈") + str(result["usability"])
+def _is_grade(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 4
 
 
-def technical_label(result: dict) -> str:
-    """"78", or "≈78" when not all four axes could be measured."""
-    if result["technical"] is None:
-        return "—"
-    return ("≈" if result["missing"] else "") + str(result["technical"])
+def _manual_state(record: dict, task: str) -> str:
+    """A state set for this task, else one from the earlier standard; "" means automatic."""
+    own = entries(record, task)
+    value = own["state"] if "state" in own else (record.get("judgement") or {}).get("state")
+    return value if value in STATES else ""
 
 
-def usability_order(result: dict) -> tuple:
-    """Sort key: most usable first; photos ruled out by hand or without a score come last."""
-    score = result["usability"]
-    return (result["state"] == "不符用途", score is None, -(score or 0), -(result["technical"] or 0))
+# ----- cues -------------------------------------------------------------------------------------
+def _findings(record: dict, task: Task, peers) -> tuple[list[dict], bool]:
+    """Current findings that bear on this task, and whether others were left out because they don't.
+    Those the photographer has hidden are gone altogether."""
+    current, dismissed = set(flagged(record)), set(record.get("dismissed") or [])
+    result, aside = [], False
+    for item in advise(record, peers):
+        sources = _SOURCES.get(item["key"], {item["key"]})
+        if sources & dismissed and not sources & current:
+            continue
+        # Closed or hidden eyes are a defect only where open eyes were asked for, and some small
+        # object in a scene does not make the photo about that object.
+        if (item["key"] in EYES and not task.eyes) or (
+                item["key"] == "small" and effective_subject(record)["primary"] not in PRINCIPAL):
+            aside = aside or item["level"] == "问题"
+            continue
+        result.append(item)
+    return result, aside
 
 
-def usability_role(result: dict) -> str | None:
-    """Palette colour of the score; None (neutral) while there is none."""
-    if result["state"] == "不符用途":
-        return "red"
-    if result["usability"] is None:
-        return None
-    if result["state"] == "通过" and result["state_source"] == "人工":
-        return "green"
-    return {"可直接使用": "green", "不建议使用": "red"}.get(band(result["usability"], USABLE), "orange")
+def _sharpness_axis(problems: dict) -> str:
+    """Softness and streaks are one observation; a visible direction makes it about motion."""
+    return "T2" if problems.keys() & MOTION else "T1"
 
 
-__all__ = ["AXES", "GENRES", "LEVELS", "MEASURED", "STANDARD", "STATES", "judge", "technical_label",
-           "usability_label", "usability_order", "usability_role"]
+def _axis_of(key: str, problems: dict) -> str | None:
+    return _sharpness_axis(problems) if key in SOFT | MOTION else AXIS_OF.get(key)
+
+
+def _cues(record: dict, items: list[dict], problems: dict) -> dict[str, tuple[str | None, str]]:
+    """Axis -> ("concern" | "clear" | None, text). None: the program has nothing to go by."""
+    review, group = evidence(record), burst(record)
+    cues: dict[str, tuple[str | None, str]] = {
+        "E1": (None, "内容是否读得到，由你判断"),
+        "E2": (None, "布局是否适合意图，由你判断"),
+        "E3": (None, "光色是否支持表达，由你判断"),
+        "E4": (None, "瞬间与神态由你判断"),
+        "E5": (None, "在整组里的角色由你判断"),
+        "T1": (None, "没有可测的主体细节"),
+        "T2": (None, "拖影没有可靠的测量"),
+        "T3": (None, "没有主体的明暗测量"),
+        "T4": (None, "测得噪声低不等于纹理保真，请按交付尺寸看"),
+        "T5": (None, "没有色彩参考，不判断准不准"),
+        "T6": (None, "请按交付尺寸检查边缘和渐变"),
+        "T7": (None, "没有约定的几何或输出尺寸"),
+    }
+    if types := composition_summary(record):
+        cues["E2"] = (None, f"构图类型（只描述，不评价）：{types}")
+    look = record.get("appearance") or {}
+    if look.get("light") is not None and abs(look["light"]) >= 0.1:
+        side = "亮" if look["light"] > 0 else "暗"
+        cues["E3"] = (None, f"主体比背景{side}约 {abs(look['light']):.1f} 档（只描述，不评价）")
+    if look.get("colourful") is not None and look["colourful"] < MONOCHROME:
+        cues["T5"] = (None, "看起来是黑白或近单色，颜色还原可记为不适用")
+    closed = set(review.get("flags", [])) & {"closed", "half"}
+    if closed:
+        cues["E4"] = (None, "疑似闭眼或半闭眼；是否有意由你判断")
+    if review.get("detail") is not None and (review.get("subject_pixels") or 0) >= 48:
+        cues["T1"] = ("clear", "组内细节最高，仍需按交付尺寸确认" if group.get("sharpest") else "未见偏软迹象，仍需按交付尺寸确认")
+    if review.get("directional"):
+        cues["T2"] = ("clear", "未见明显的方向性拖影")
+    exposure = review.get("exposure") or {}
+    if exposure.get("high") is not None and exposure.get("low") is not None:
+        cues["T3"] = ("clear", "主体未见大片剪切（只看预览，不代表 RAW）")
+    for item in items:  # notes explain, they raise no concern
+        axis = _axis_of(item["key"], problems)
+        if item["level"] != "问题" and axis:
+            cues[axis] = (None, item["title"])
+        elif item["key"] == "bracket":
+            cues["T3"] = (None, item["title"])
+    by_axis: dict[str, list[str]] = {}
+    for key, item in problems.items():
+        if axis := _axis_of(key, problems):
+            by_axis.setdefault(axis, []).append(item["title"])
+    for axis, titles in by_axis.items():
+        cues[axis] = ("concern", "、".join(dict.fromkeys(titles)))
+    if problems.keys() & (SOFT | MOTION):
+        noted = _sharpness_axis(problems)
+        cues["T1" if noted == "T2" else "T2"] = (None, f"同一现象已记在 {noted}，不重复计")
+    return cues
+
+
+# ----- delivery state ---------------------------------------------------------------------------
+def _state(items: list[dict], low: list[str], settled: bool, aside: bool) -> tuple[str, str]:
+    problems = [i for i in items if i["level"] == "问题"]
+    hard = [i for i in problems if i["fix"] == HARD]
+    unsure = [i for i in items if i["key"] in UNCONFIRMED or (i["level"] == "问题" and not i["fix"])]
+    fixable = [i for i in problems if i["fix"] not in (HARD, NOTHING, "") and i not in unsure]
+    if low:
+        return CHECK, "重要轴 " + "、".join(low) + " 由你评为 0 或 1，确认是否仍符合用途"
+    if hard:
+        names = "、".join(dict.fromkeys(re.split("[：，（]", i["title"])[0] for i in hard))
+        return CHECK, f"有后期难以补救的疑点（{names}），确认是否影响本次用途；有意为之可改为“通过”"
+    if unsure:
+        return CHECK, "检测不确定（" + "、".join(dict.fromkeys(i["title"] for i in unsure)) + "），先人工查证"
+    if fixable:
+        return "修后复核", "有可行的修正方案，试修后再看；有意为之可改为“通过”"
+    if settled:
+        return NO_WARNING, "程序提示的疑点你都已评过，没有其他疑点"
+    if aside:
+        return NO_WARNING, "有提示，但不算这个用途的缺陷；是否有意由你判断"
+    return NO_WARNING, "程序没有发现疑点，但这不等于合格；请按目标尺寸看一遍"
+
+
+# ----- comparison -------------------------------------------------------------------------------
+def _values(record: dict, name: str) -> dict:
+    """Entries on the important axes: a grade, NOT_APPLICABLE, or None while unknown."""
+    own, task = entries(record, name), TASKS[name]
+    return {
+        key: own[key] if _is_grade(own.get(key)) or own.get(key) == NOT_APPLICABLE else None
+        for key in task.important
+    }
+
+
+def dominance(first: dict, second: dict) -> tuple[str, list[str]]:
+    """Compare two ``_values``: ("better" | "worse" | "same" | "mixed" | "unknown", deciding axes)."""
+    pairs = [(key, first[key], second[key]) for key in first
+             if not first[key] == second[key] == NOT_APPLICABLE]
+    if not pairs or any(not (_is_grade(a) and _is_grade(b)) for _, a, b in pairs):
+        return "unknown", []
+    up, down = [k for k, a, b in pairs if a > b], [k for k, a, b in pairs if a < b]
+    if up and down:
+        return "mixed", up + down
+    return ("better", up) if up else ("worse", down) if down else ("same", [])
+
+
+def suggest(record: dict, members, result: dict) -> tuple[str | None, str]:
+    """A revocable suggestion within the group and its reason, from ``judge``'s result for the
+    photo. Never a mark, never a rejection. Cheap: of the others it reads only what was entered."""
+    name, declared, state = result["task"], result["declared"], result["state"]
+    task = TASKS[name]
+    if not result["axes"]:
+        return None, ""
+    if record.get("mark") == "ignore":
+        return None, "你已标为忽略，不参与比较"
+    if state == "不符用途":
+        return None, "你已判为不符用途，不参与比较"
+    group = [m for m in members or [] if m["id"] != record["id"] and not m.get("error")]
+    if group and (task.mode == "fusion" or any(burst(m).get("bracket") is not None for m in [record, *group])):
+        return BESIDE, "多帧互补，整组保留，不按单张淘汰"
+    if group and task.mode == "series":
+        return BESIDE, "组照看每张的角色，不选唯一一张"
+    others = [m for m in group if m.get("mark") != "ignore" and _manual_state(m, name) != "不符用途"]
+    if state == CHECK:
+        return CHECK, "先查证疑点，再参与比较"
+    if not others:
+        return None, "没有同组照片可比较"
+    if not declared:
+        return BESIDE, "在“逐项评价”里选定用途后，才按重要轴比较"
+    own = _values(record, name)
+    if waiting := [key for key, value in own.items() if value is None]:
+        return BESIDE, "重要轴 " + "、".join(waiting) + " 待你评，先都保留"
+    subject = effective_subject(record)["primary"]
+    results = []
+    for other in others:
+        same = effective_subject(other)["primary"] == subject
+        results.append((other, *(dominance(own, _values(other, name)) if same else ("unknown", []))))
+    losing = [(other, axes) for other, outcome, axes in results if outcome == "worse"]
+    if losing:
+        other, axes = losing[0]
+        why = f"{'、'.join(axes)} 不如 {Path(other['primary']).name}，其余重要轴相同"
+        if record.get("mark") in ("keep", "review") or record.get("rating"):
+            return BESIDE, why + "；你已标记或评星，照旧保留"
+        return SPARE, why
+    better = sum(outcome == "better" for _, outcome, _ in results)
+    if better == len(results):
+        axes = [k for k in own if any(k in found for _, _, found in results)]
+        return PICK, f"重要轴都不差，{'、'.join(axes)} 更好（对比同组 {better} 张）"
+    counts = {kind: sum(outcome == kind for _, outcome, _ in results) for kind in ("same", "mixed", "unknown")}
+    parts = [f"优于 {better} 张"] if better else []
+    parts += [f"{text} {counts[kind]} 张" for kind, text in
+              (("same", "持平"), ("mixed", "各有长短"), ("unknown", "还不能比较")) if counts[kind]]
+    return BESIDE, "，".join(parts)
+
+
+# ----- result -----------------------------------------------------------------------------------
+def judge(record: dict, choice: str = "", peers=None) -> dict:
+    """State and axes for one photo; ``suggest`` compares it with its group. See module docstring."""
+    name, declared = task_for(record, choice)
+    task = TASKS[name]
+    result = {"task": name, "declared": declared, "legacy": legacy(record)}
+    waiting = bool(record.get("deferred")) and not record.get("subject")
+    if record.get("error") or not record.get("analysis") or waiting:
+        manual = _manual_state(record, name)
+        reason = "人工判定" if manual else "后台分析中，线索稍后显示" if waiting else "无法读取或尚未分析"
+        return result | {"state": manual or CHECK, "state_auto": CHECK, "state_reason": reason,
+                         "state_source": "人工" if manual else "自动", "fixes": [], "axes": [], "waiting": waiting}
+    own = entries(record, name)
+    items, aside = _findings(record, task, peers)
+    problems = {i["key"]: i for i in items if i["level"] == "问题"}
+    cues = _cues(record, items, problems)
+    axes = []
+    for key, title, ask, anchors in AXES:
+        value = own.get(key)
+        skipped = key in task.skip or (key == "E5" and task.mode != "series")
+        signal, cue = (None, "这个用途不问这一项") if skipped else cues[key]
+        if _is_grade(value):
+            status, source = "scored", "人工"
+        elif value in (UNKNOWN, NOT_APPLICABLE):
+            status, source = ("unknown" if value == UNKNOWN else "not_applicable"), "人工"
+        else:
+            status, source = ("not_applicable" if skipped else "unknown"), "自动"
+        axes.append({"key": key, "name": title, "ask": ask, "anchors": anchors, "state": status,
+                     "grade": value if status == "scored" else None, "source": source,
+                     "signal": signal, "cue": cue, "important": key in task.important})
+    # A finding is settled once the photographer has graded the axis it is noted on.
+    settled = {a["key"] for a in axes if a["source"] == "人工" and a["state"] != "unknown"}
+    low = [a["key"] for a in axes if a["important"] and a["grade"] is not None and a["grade"] <= 1]
+    open_items = [i for i in items if _axis_of(i["key"], problems) not in settled]
+    answered = any(i["level"] == "问题" for i in items if i not in open_items)
+    state, reason = _state(open_items, low, answered, aside)
+    source = "自动"
+    automatic = state
+    if manual := _manual_state(record, name):
+        state, reason, source = manual, "人工判定", "人工"
+    return result | {"state": state, "state_reason": reason, "state_source": source, "state_auto": automatic,
+                     "fixes": list(problems.values()), "axes": axes, "waiting": False}
+
+
+def badge(result: dict) -> str:
+    """For a tile: the state, and a suggestion if it says more than "keep"; "" while analysis is pending."""
+    if result["waiting"] and result["state_source"] == "自动":
+        return ""
+    return " · ".join([result["state"], *(s for s in [result.get("suggestion")] if s in (PICK, SPARE))])
+
+
+def role(result: dict) -> str | None:
+    """Palette colour of the state; None (neutral) where someone still has to look."""
+    return {"通过": "green", NO_WARNING: "teal", "修后复核": "orange", "不符用途": "red"}.get(result["state"])
+
+
+def recorded(result: dict) -> str:
+    """The photographer's own entries as text for the exported list, e.g. "E1=3 T2=1"."""
+    words = {"unknown": "?", "not_applicable": "n/a"}
+    return " ".join(f"{a['key']}={words.get(a['state'], a['grade'])}" for a in result["axes"] if a["source"] == "人工")
+
+
+def order(result: dict) -> int:
+    """Position for sorting: suggestions and states only, photos of equal standing keep their order."""
+    if result.get("suggestion") == PICK:
+        return 0
+    if result.get("suggestion") == SPARE:
+        return 4
+    return {"通过": 1, NO_WARNING: 2, "修后复核": 3, CHECK: 5, "不符用途": 6}[result["state"]]

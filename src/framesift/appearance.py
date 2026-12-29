@@ -1,4 +1,4 @@
-"""Colour and tone facts for the technical score, measured on the stored thumbnail.
+"""Colour and tone facts for the cues in judging.py, measured on the stored thumbnail.
 
 The definitions follow published work, so that a value can be checked against its source:
 
@@ -9,7 +9,8 @@ The definitions follow published work, so that a value can be checked against it
   their simplicity feature (16 levels per channel, counts of at least 1% of the largest).
 
 The thumbnail is enough for global colour statistics and lets a library from an earlier
-version be completed quickly. Nothing here says whether a value is good; judging.py does.
+version be completed quickly. Nothing here says whether a value is good, and judging.py only
+describes them.
 """
 
 from __future__ import annotations

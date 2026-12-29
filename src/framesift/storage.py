@@ -279,7 +279,7 @@ class Store:
             self._commit()
 
     def set_judgement(self, identity: str, value: dict | None):
-        """Photographer's entries for the dual-track judgement (state, genre, axis levels); kept across rescans."""
+        """Photographer's entries for the dual-track judgement (see judging.entries and legacy); kept across rescans."""
         if value:
             self.set_setting(f"judgement:{identity}", value)
         else:

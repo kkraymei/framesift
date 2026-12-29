@@ -666,10 +666,13 @@ def technical(record, weights=(50, 30, 20)):
     if not active:
         return None
     score = sum(v * w for v, w in active) / sum(w for _, w in active)
-    penalty = {"closed": 20, "half": 8, "blocked": 6, "missing": 6, "cut": 5, "soft_face": 8, "limb_cut": 4,
-               "member_cut": 2, "missed_focus": 8, "motion_blur": 6, "shake": 6, "subject_dark": 3,
-               "subject_bright": 5}
-    return round(np.clip(score - sum(penalty.get(k, 0) for k in ev.get("flags", [])), 0, 100).item())
+    # One defect counts once: softness findings share a deduction, and clipping is already in the
+    # exposure part. What the program could not make out ("blocked", "missing") is no defect.
+    penalty = {"closed": 20, "half": 8, "cut": 5, "limb_cut": 4, "member_cut": 2}
+    soft = {"soft_face": 8, "missed_focus": 8, "motion_blur": 6, "shake": 6}
+    flags = set(ev.get("flags", []))
+    lost = sum(penalty.get(k, 0) for k in flags) + max((soft[k] for k in flags & soft.keys()), default=0)
+    return round(np.clip(score - lost, 0, 100).item())
 
 
 def pose_distance(a, b):

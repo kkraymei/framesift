@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 from .decoder import decode_asset
 from .desktop import keys
 from .i18n import say, tr
-from .library import FLAG_NAMES, effective_subject, flagged
+from .library import FLAG_NAMES, effective_subject, flagged, observations
 from .models import MARKS, from_record
 from .review import detail, evidence, faces, heat, likeness, pixels, technical, track
 from .viewer import pil_to_qimage
@@ -43,7 +43,7 @@ def candidates(records, groups, anchor, mode, limit, threshold, weights):
         score = technical(r, weights)
         return (
             r.get("mark") == "ignore",
-            len(flagged(r)),
+            observations(r, confirmed=True),
             -(score if score is not None else -1),
             chronology(r),
         )
@@ -55,7 +55,9 @@ def candidates(records, groups, anchor, mode, limit, threshold, weights):
             group = [available[i] for i in ids if i in available]
             assigned.update(ids)
             good = [r for r in group if r.get("mark") != "ignore" and technical(r, weights) is not None]
-            for r in sorted(good, key=rank)[:limit]:
+            # Bracketed frames complete each other, so none of them stands for the rest.
+            bracketed = any((r.get("_group") or {}).get("bracket") is not None for r in group)
+            for r in sorted(good, key=rank)[:None if bracketed else limit]:
                 yield r, tr("组 {0} · 共 {1} 张", n, len(group))
         for i, r in available.items():
             if i not in assigned and r.get("mark") != "ignore":

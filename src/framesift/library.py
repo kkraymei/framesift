@@ -33,8 +33,17 @@ FLAG_NAMES.update(
 )
 # Findings that do not stop a photo from being suggested as a replacement.
 _ACCEPTABLE = {"cut_slight"}
-SORTS = {"default": "默认顺序", "usable": "可用度优先", "sharpness": "清晰度优先", "issues": "问题照片优先", "rating": "星级优先",
-         "score": "技术评分优先", "time": "拍摄顺序"}
+# Findings that only say the program could not tell. They ask for a look, they are no defect.
+UNCONFIRMED = {"unmeasured", "missing", "uncertain", "blocked"}
+# One visible defect often raises several findings; these are counted as a single observation.
+_SAME = (
+    {"blur", "missed_focus", "motion_blur", "shake", "directional", "soft_target", "soft_subject", "soft_face",
+     "group_soft"},
+    {"overexposed", "subject_bright"},
+    {"underexposed", "subject_dark"},
+)
+SORTS = {"default": "默认顺序", "sharpness": "清晰度优先", "issues": "问题照片优先", "rating": "星级优先",
+         "score": "选片建议优先", "time": "拍摄顺序"}
 UNSET_ACTION = "未确定动作"
 
 
@@ -44,6 +53,12 @@ def flagged(record: dict) -> list[str]:
     extra = set(evidence(record).get("flags", [])) | set(dynamic_flags(record))
     excused = waived(record)
     return [key for key in FLAG_NAMES if (a.get(key) or key in extra) and key not in dismissed and key not in excused]
+
+
+def observations(record: dict, confirmed: bool = False) -> int:
+    """How many separate things the current flags point at; ``confirmed`` leaves out UNCONFIRMED."""
+    found = set(flagged(record)) - (UNCONFIRMED if confirmed else set())
+    return sum(bool(found & same) for same in _SAME) + len(found - set().union(*_SAME))
 
 
 def problem_categories(record: dict) -> list[str]:
@@ -140,7 +155,7 @@ class Library:
         self.records: list[dict] = []
         self.by_id: dict[str, dict] = {}
         self.groups: list[list[str]] = []
-        self.judging_genre = ""  # genre for the technical score ("" = by subject), set by the window
+        self.judging_task = ""  # what the photos are for ("" = by subject), set by the window
         self._scores: dict[str, tuple[tuple, dict]] = {}
         self._group_of: dict[str, int] = {}
         self._candidate_groups: set[int] = set()
@@ -265,7 +280,7 @@ class Library:
         return sorted(candidates, key=rank)[:limit]
 
     def peers_without(self, identity: str, keys: set[str]) -> list[dict]:
-        """Same-group photos showing none of ``keys``, not marked ignore, most usable first."""
+        """Same-group photos showing none of ``keys``, not marked ignore, the likeliest replacement first."""
         index = self.group_of(identity)
         if index is None:
             return []
@@ -274,9 +289,14 @@ class Library:
             if i != identity and i in self.by_id and not self.by_id[i].get("error")
             and self.by_id[i].get("mark") != "ignore" and not keys & set(flagged(self.by_id[i]))
         ]
-        from .judging import usability_order
+        from .judging import order
 
-        return sorted(found, key=lambda r: (usability_order(self.scores(r)), r["primary"].casefold()))
+        def rank(record):
+            # Detail relative to the burst is a fair hint here: same subject, light and distance.
+            return (order(self.scores(record)), observations(record, confirmed=True),
+                    -(record.get("_group") or {}).get("detail_ratio", 0), record["primary"].casefold())
+
+        return sorted(found, key=rank)
 
     def passes(self, record: dict, filters: Filters) -> bool:
         if filters.tag == "clean":
@@ -322,34 +342,30 @@ class Library:
 
     def scores(self, record: dict) -> dict:
         """``judging.judge`` for a photo, kept until anything it reads is replaced: the gallery
-        asks for every visible photo on each repaint, and a sort for all of them."""
-        from .judging import judge  # judging builds on this module
+        asks for every visible photo on each repaint, and a sort for all of them. The suggestion
+        depends on what was entered for the rest of the group, so it is always made anew."""
+        from .judging import judge, suggest  # judging builds on this module
 
         used = (*(record.get(key) for key in ("analysis", "subject", "composition", "appearance", "_group", "judgement")),
-                record.get("subject_override"), record.get("dismissed"), record.get("deferred"), self.judging_genre)
+                record.get("subject_override"), record.get("dismissed"), record.get("deferred"), self.judging_task)
         cached = self._scores.get(record["id"])
         if cached is None or any(a is not b for a, b in zip(cached[0][:7], used[:7])) or cached[0][7:] != (list(used[7] or []), *used[8:]):
-            cached = ((*used[:7], list(used[7] or []), *used[8:]), judge(record, self.judging_genre))
+            cached = ((*used[:7], list(used[7] or []), *used[8:]), judge(record, self.judging_task))
             self._scores[record["id"]] = cached
-        return cached[1]
+        suggestion, reason = suggest(record, self.members(record["id"]), cached[1])
+        return cached[1] | {"suggestion": suggestion, "suggestion_reason": reason}
 
     def _sorted(self, values: list[dict], sort: str) -> list[dict]:
-        if sort in ("score", "usable"):
-            from .judging import usability_order  # judging builds on this module
+        if sort == "score":
+            from .judging import order  # judging builds on this module
 
-            def rank(record):
-                result = self.scores(record)
-                order = usability_order(result)
-                # Photos ruled out by hand stay last; those without a score follow the scored ones.
-                return order if sort == "usable" else (order[0], result["technical"] is None, -(result["technical"] or 0))
-
-            return sorted(values, key=rank)
+            return sorted(values, key=lambda r: order(self.scores(r)))
         if sort == "time":
             return sorted(values, key=shooting_order)
         if sort == "sharpness":
             return sorted(values, key=lambda r: -r.get("analysis", {}).get("sharpness", 0))
         if sort == "issues":
-            return sorted(values, key=lambda r: -len(flagged(r)))
+            return sorted(values, key=lambda r: -observations(r))
         if sort == "rating":
             return sorted(values, key=lambda r: -r.get("rating", 0))
         return values
