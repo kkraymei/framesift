@@ -1,4 +1,4 @@
-FrameSift 1.1.2 · 本地只读相似照片比较与挑选
+FrameSift 1.1.3 · 本地只读相似照片比较与挑选
 
 Windows 发行包解压后运行 framesift.exe，保留旁边的 _internal 文件夹。无需安装 Python。
 从源码构建后，可执行文件位于 dist/framesift.exe。

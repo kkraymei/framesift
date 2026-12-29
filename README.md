@@ -4,7 +4,7 @@
 
 Cull bursts offline. Compare up to four frames at a time, inspect focus and expressions at full resolution, then export your picks with ratings. Your photos stay on your computer.
 
-[下载 v1.1.2 / Download](https://github.com/kkraymei/framesift/releases/tag/v1.1.2) · [快捷键](QUICKSTART.txt) · [English](#english) · [源码运行](#运行) · [分析局限](#分析局限) · [AGPL-3.0](LICENSE)
+[下载 v1.1.3 / Download](https://github.com/kkraymei/framesift/releases/tag/v1.1.3) · [快捷键](QUICKSTART.txt) · [English](#english) · [源码运行](#运行) · [分析局限](#分析局限) · [AGPL-3.0](LICENSE)
 
 ![四张连拍选片示意，第三张标记为保留。Illustrated four-frame comparison.](docs/overview.svg)
 
@@ -29,7 +29,7 @@ Cull bursts offline. Compare up to four frames at a time, inspect focus and expr
 
 在 [Releases](https://github.com/kkraymei/framesift/releases/latest) 选择对应的 ZIP，用 `SHA256SUMS.txt` 核对下载。macOS 和 Linux 构建尚未通过实机验证。发行包未签名或公证。
 
-| 平台 | v1.1.2 压缩包 | 启动 |
+| 平台 | v1.1.3 压缩包 | 启动 |
 | --- | --- | --- |
 | Windows x64 | `framesift-windows-X64.zip` | 完整解压后运行 `framesift.exe`，保留 `_internal` 文件夹 |
 | macOS Apple Silicon | `framesift-macos-ARM64.zip` | 将 `FrameSift.app` 拖入「应用程序」 |
@@ -43,7 +43,9 @@ Drag in a folder and start culling. Select a frame and press **Enter** to carry 
 
 Export a CSV or JSON list, rated JPEG copies, RAW copies with XMP sidecars, or HEIC copies. Culling never deletes originals. The separate HEIC conversion CLI can delete sources if explicitly requested. [Local model notes](src/framesift/resources/models/MODELS.md)
 
-## 开发中（1.1.2 之后，尚未发布）
+## 1.1.3 更新
+
+从 1.1.2 或 1.1.1 升级不需要重新扫描，标记、星级、备注、主体修正和已评的档位保留。
 
 - **量化评分**。仍按两份基准，不设总分、权重和百分制，只给三种数字：
   - **重要轴达成**：这个用途的重要轴里，你评为 3 或 4 的有几项，如“达成 3／4”。没评完时显示“已评 2／4”。打开逐项评价后，缩略图和对比页也会显示。
@@ -272,5 +274,5 @@ GitHub Actions 在三平台运行测试（`QT_QPA_PLATFORM=offscreen`）后构�
 ## 开源许可
 
 FrameSift 以 [GNU Affero General Public License 第 3 版](LICENSE)（AGPL-3.0-only）发布，不提供任何担保。
-[1.1.2 对应源码](https://github.com/kkraymei/framesift/tree/v1.1.2)包含构建脚本和模型文件。
+[1.1.3 对应源码](https://github.com/kkraymei/framesift/tree/v1.1.3)包含构建脚本和模型文件。
 第三方库、字体及模型保留各自的许可，详见[第三方声明](THIRD_PARTY_NOTICES.md)和[模型说明](src/framesift/resources/models/MODELS.md)。
