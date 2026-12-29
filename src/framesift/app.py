@@ -49,7 +49,7 @@ from .glass import supported as glass_supported
 from .i18n import LANGUAGES, SYSTEM, current, resolve, say, tr
 from .icons import icon
 from .inspector import Inspector
-from .judging import recorded
+from .judging import attained, measurements, recorded, standing
 from .library import FLAG_NAMES, SORTS, Filters, Library, Section, effective_subject, flagged, view_title
 from .models import MARKS, from_record
 from .review import technical
@@ -284,6 +284,8 @@ class MainWindow(QMainWindow):
         self.inspector.viewRequested.connect(self.sidebar.select)
         self.inspector.set_expert(bool(self.store.get_setting("expert_shown", False)))
         self.inspector.expertToggled.connect(lambda shown: self.store.set_setting("expert_shown", shown))
+        self.inspector.set_axes(bool(self.store.get_setting("axes_shown", False)))
+        self.inspector.axesToggled.connect(lambda shown: self.store.set_setting("axes_shown", shown))
         self.inspector.rated.connect(self.rate_selected)
         self.inspector.marked.connect(self.mark_selected)
         self.inspector.noteEdited.connect(self.save_note)
@@ -301,7 +303,7 @@ class MainWindow(QMainWindow):
 
         status = self.statusBar()
         status.setSizeGripEnabled(False)
-        self.status_text = label("", "caption")
+        self.status_text = ElidedLabel("", "caption")  # a long message must not widen the window
         self.status_text.setContentsMargins(10, 0, 0, 0)
         status.addWidget(self.status_text, 1)
         self.error_button = button("", flat=True)
@@ -367,7 +369,7 @@ class MainWindow(QMainWindow):
         self.cancel_button = button(tr("停止"), "xmark", flat=True, tip=tr("停止扫描；已完成的结果会保留"))
         self.cancel_button.clicked.connect(self.stop)
         self.cancel_button.hide()
-        self.options_button = tool_button("slider", tr("扫描选项：模式、子文件夹、质量提示灵敏度、主体识别"))
+        self.options_button = tool_button("slider", tr("扫描选项"))
         self.options_button.setPopupMode(self.options_button.ToolButtonPopupMode.InstantPopup)
         self.options_button.setMenu(self._build_options_menu())
         self.scan_status = label("", "caption")
@@ -387,7 +389,7 @@ class MainWindow(QMainWindow):
             row.addSpacing(6)
 
         self.judging_button = tool_button(
-            "gauge", tr("逐项评价：表达 5 轴、技术 7 轴，由你评档，程序给线索，同组逐轴比较，不设总分。交付状态始终显示，不受此开关影响。"),
+            "gauge", tr("逐项评价：按用途评 0–4 档，与同组比较"),
             checkable=True,
         )
         self.judging_button.toggled.connect(self.set_judging)
@@ -395,9 +397,9 @@ class MainWindow(QMainWindow):
         self.export_button = tool_button("export", tr("导出"))
         self.export_button.setPopupMode(self.export_button.ToolButtonPopupMode.InstantPopup)
         export_menu = QMenu(self.export_button)
-        export_menu.addAction(tr("导出选择清单（CSV／JSON）…"), self.export_results)
-        export_menu.addAction(tr("导出评分副本（RAW＋XMP／JPEG）…"), self.export_ratings)
-        export_menu.addAction(tr("导出 HEIC 副本…"), self.export_heic)
+        export_menu.addAction(tr("选择清单（CSV／JSON）…"), self.export_results)
+        export_menu.addAction(tr("评分副本（RAW＋XMP／JPEG）…"), self.export_ratings)
+        export_menu.addAction(tr("HEIC 副本…"), self.export_heic)
         if sys.platform == "win32":  # IEDT drives the Windows version of Sony's Edit
             export_menu.addAction(tr("用索尼 Edit 显影 RAW…"), self.export_iedt)
         export_menu.addSeparator()
@@ -405,7 +407,7 @@ class MainWindow(QMainWindow):
         self.export_button.setMenu(export_menu)
         row.addWidget(self.export_button)
         row.addSpacing(6)
-        self.compare_button = button(tr("对比所选"), "compare", accent=True)
+        self.compare_button = button(tr("对比"), "compare", accent=True)
         self.compare_button.clicked.connect(self.main_action)
         self.compare_button.setEnabled(False)
         row.addWidget(self.compare_button)
@@ -455,16 +457,17 @@ class MainWindow(QMainWindow):
         self.sensitivity_group.actions()[1].setChecked(True)
         self.sensitivity_group.triggered.connect(lambda a: self.store.set_setting("sensitivity", a.data()))
         menu.addSeparator()
-        self.subject_action = menu.addAction(tr("识别主体（跳过已识别的照片）"), lambda: self.classify_subjects())
+        self.subject_action = menu.addAction(tr("识别主体"), lambda: self.classify_subjects())
+        self.subject_action.setToolTip(tr("跳过已识别的照片"))
         self.subject_action.setEnabled(False)
-        self.auto_subject = menu.addAction(tr("扫描时运行本地主体识别"))
+        self.auto_subject = menu.addAction(tr("扫描时识别主体"))
         self.auto_subject.setCheckable(True)
         models = Path(__file__).parent / "resources" / "models"
         self.models_present = all((models / name).is_file() for name in ("detect.onnx", "pose.onnx"))
         self.auto_subject.setChecked(self.models_present and self.store.get_setting("auto_subject", True))
         self.auto_subject.toggled.connect(lambda v: self.store.set_setting("auto_subject", v))
-        self.hardware = menu.addAction(tr("使用 GPU 加速主体识别"))
-        self.hardware.setToolTip(tr("通过 Core ML 在 GPU 上识别主体，结果与 CPU 一致；出错时自动改用 CPU。"))
+        self.hardware = menu.addAction(tr("GPU 加速"))
+        self.hardware.setToolTip(tr("用 GPU 识别主体，结果与 CPU 一致；出错时自动改用 CPU"))
         self.hardware.setCheckable(True)
         self.hardware.setChecked(bool(self.store.get_setting("hardware_acceleration", True)))
         self.hardware.setVisible(self.models_present and accel.available())
@@ -472,7 +475,7 @@ class MainWindow(QMainWindow):
         self.hardware.toggled.connect(self._set_hardware)
         if not self.models_present:
             self.auto_subject.setVisible(False)
-            self.subject_action.setText(tr("未安装主体模型 · 仅使用传统算法"))
+            self.subject_action.setText(tr("未安装主体模型"))
         menu.addAction(tr("打开数据目录"), self.open_data_directory)
         return menu
 
@@ -510,7 +513,7 @@ class MainWindow(QMainWindow):
         self.threshold.setRange(0, 24)
         self.threshold.setFixedWidth(120)
         self.threshold.setValue(int(self.store.get_setting("threshold", 12)))
-        self.threshold.setToolTip(tr("相似度容差：数值越大，越多照片被归为一组。数值不是百分比。松开后自动重新分组。"))
+        self.threshold.setToolTip(tr("相似度容差：越靠右，归为一组的照片越多"))
         group_row.addWidget(self.threshold)
         group_row.addWidget(label(tr("宽松"), "caption"))
         self.threshold_value = label(str(self.threshold.value()), "caption")
@@ -531,7 +534,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.sort_box)
         self.filter_toggle = tool_button("filter", tr("显示或隐藏筛选条件"), checkable=True)
         row.addWidget(self.filter_toggle)
-        self.studio_button = button(tr("选片工作台"), tip=tr("按组优选、人脸检查、跨时段服装与动作、飞机时间轴"))
+        self.studio_button = button(tr("工作台"), tip=tr("选片工作台：按组优选、人脸检查、跨时段比对和飞机时间轴"))
         self.studio_button.clicked.connect(self.open_studio)
         row.addWidget(self.studio_button)
         layout.addWidget(header)
@@ -580,7 +583,7 @@ class MainWindow(QMainWindow):
             box.view().setTextElideMode(Qt.TextElideMode.ElideNone)
             box.currentIndexChanged.connect(self._filters_changed)
             review.addWidget(box)
-        self.clear_filters_button = link_button(tr("清除筛选"))
+        self.clear_filters_button = link_button(tr("清除"), tr("清除筛选"))
         self.clear_filters_button.clicked.connect(self.clear_filters)
         self.clear_filters_button.hide()
         review.addWidget(self.clear_filters_button)
@@ -644,11 +647,11 @@ class MainWindow(QMainWindow):
         opening = item(file, tr("打开照片文件夹…"), self.choose_folder, "Ctrl+O")
         scanning = item(file, tr("扫描"), self.start_scan, "Ctrl+R")
         file.addSeparator()
-        exports = [
-            item(file, tr("导出选择清单（CSV／JSON）…"), self.export_results),
-            item(file, tr("导出评分副本（RAW＋XMP／JPEG）…"), self.export_ratings),
-            item(file, tr("导出 HEIC 副本…"), self.export_heic),
-        ]
+        export = file.addMenu(tr("导出"))
+        item(export, tr("选择清单（CSV／JSON）…"), self.export_results)
+        item(export, tr("评分副本（RAW＋XMP／JPEG）…"), self.export_ratings)
+        item(export, tr("HEIC 副本…"), self.export_heic)
+        exports = [export.menuAction()]
         item(file, tr("转换其他照片为 HEIC…"), lambda: self.open_converter())
         file.addSeparator()
         item(file, tr("在访达中显示数据目录"), self.open_data_directory)
@@ -666,7 +669,7 @@ class MainWindow(QMainWindow):
         photo = bar.addMenu(tr("照片"))
         picking = item(photo, tr("开始或继续选片"), self.start_culling)
         available(photo, [picking], lambda: self._unfinished_groups() and not self.busy)
-        chosen = [item(photo, tr("对比所选"), self.main_action, "Ctrl+Return")]
+        chosen = [item(photo, tr("对比"), self.main_action, "Ctrl+Return")]
         photo.addSeparator()
         for text, mark in ((tr("保留  1"), "keep"), (tr("待检查  2"), "review"), (tr("忽略  3"), "ignore"), (tr("清除标记  0"), "")):
             chosen.append(item(photo, text, lambda m=mark: self.mark_selected(m)))
@@ -679,8 +682,14 @@ class MainWindow(QMainWindow):
         available(photo, chosen, lambda: self.comparing or self.gallery.selected_ids())
 
         view = bar.addMenu(tr("显示"))
-        item(view, tr("显示或隐藏边栏"), self.sidebar_toggle.toggle, "Ctrl+Alt+S")
-        item(view, tr("显示或隐藏检查器"), self.inspector_toggle.toggle, "Ctrl+Alt+I")
+
+        def switch(show, hide, handler, sequence, shown):
+            """One item that names what it will do next, as in Apple's own View menus."""
+            action = item(view, show, handler, sequence)
+            view.aboutToShow.connect(lambda: action.setText(hide if shown() else show))
+
+        switch(tr("显示边栏"), tr("隐藏边栏"), self.sidebar_toggle.toggle, "Ctrl+Alt+S", self.sidebar_toggle.isChecked)
+        switch(tr("显示检查器"), tr("隐藏检查器"), self.inspector_toggle.toggle, "Ctrl+Alt+I", self.inspector_toggle.isChecked)
         view.addSeparator()
         item(view, tr("放大缩略图"), lambda: self.size_slider.setValue(self.size_slider.value() + 30), "Ctrl++")
         item(view, tr("缩小缩略图"), lambda: self.size_slider.setValue(self.size_slider.value() - 30), "Ctrl+-")
@@ -688,7 +697,7 @@ class MainWindow(QMainWindow):
         item(view, tr("上一张"), lambda: self.navigate(-1), "Alt+Left")
         item(view, tr("下一张"), lambda: self.navigate(1), "Alt+Right")
         view.addSeparator()
-        item(view, tr("显示或隐藏筛选条件"), self.filter_toggle.click, "Ctrl+Alt+F")
+        switch(tr("显示筛选条件"), tr("隐藏筛选条件"), self.filter_toggle.click, "Ctrl+Alt+F", self.filter_toggle.isChecked)
         if glass_supported():
             frosted = item(view, tr("毛玻璃效果"), lambda: self.set_glass(not self.store.get_setting("glass", True)))
             frosted.setCheckable(True)
@@ -705,7 +714,7 @@ class MainWindow(QMainWindow):
             for action in languages.actions()
         ])
         view.addSeparator()
-        item(view, tr("进入或退出全屏幕"), self.toggle_full_screen, "Meta+Ctrl+F")
+        switch(tr("进入全屏幕"), tr("退出全屏幕"), self.toggle_full_screen, "Meta+Ctrl+F", self.isFullScreen)
 
         window = bar.addMenu(tr("窗口"))
         item(window, tr("最小化"), self.showMinimized, "Ctrl+M")
@@ -1074,7 +1083,7 @@ class MainWindow(QMainWindow):
         if job is self.background and total:
             self.background_left = total - current
             self.background_button.setText(tr("后台分析 {0} / {1}", current, total))
-            self.background_button.setToolTip(tr("正在后台识别主体、人脸和构图，可以照常筛查。点按可暂停。"))
+            self.background_button.setToolTip(tr("点按可暂停；可以照常筛查"))
             self.background_button.setEnabled(not self.background_cancel.is_set())
             self.background_button.show()
 
@@ -1089,8 +1098,8 @@ class MainWindow(QMainWindow):
         self.background_left = left
         self.background_button.setEnabled(True)
         self.background_button.setVisible(left > 0)
-        self.background_button.setText(tr("继续后台分析（剩 {0} 张）", left))
-        self.background_button.setToolTip(tr("主体、人脸和构图还没有分析完。点按可继续。"))
+        self.background_button.setText(tr("继续分析（剩 {0} 张）", left))
+        self.background_button.setToolTip(tr("主体、人脸和构图还没有分析完"))
 
     def _late_ready(self, values):
         for identity, fields in values:
@@ -1484,7 +1493,7 @@ class MainWindow(QMainWindow):
             text = self._picking_text()
             tip = keys(tr("从上次停下的相似组开始，逐组挑选（Ctrl+回车）"))
         else:
-            text, tip = tr("对比所选"), tr("先选择照片")
+            text, tip = tr("对比"), tr("先选择照片")
         self.compare_button.setText(text)
         self.compare_button.setToolTip(tip)
         self.compare_button.setEnabled(bool(count) or (self._unfinished_groups() > 0 and not self.busy))
@@ -1492,8 +1501,8 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _compare_text(count: int) -> str:
         if count == 1:
-            return tr("查看此张")
-        return tr("对比所选 {0} 张", count) if count <= MAX_PANELS else tr("分批对比所选 {0} 张", count)
+            return tr("查看")
+        return tr("对比 {0} 张", count) if count <= MAX_PANELS else tr("分批对比 {0} 张", count)
 
     def _unfinished_groups(self) -> int:
         return self._overview.get("open", 0)
@@ -1679,16 +1688,15 @@ class MainWindow(QMainWindow):
         choice = decide(identity, showing, self.lookup, self._provisional)
         done = self.library.tally(run.scope)
         scope = tr("本组") if run.group else tr("所选")
-        progress = tr("{0} {1} 张 · 已保留 {2} · 已忽略 {3} · 未标记 {4}", scope, done.total, done.keep, done.ignore,
-                      done.unmarked)
-        if done.review:
-            progress += tr(" · 待检查 {0}", done.review)
+        progress = tr("{0} {1} 张", scope, done.total) + "".join(
+            tr(text, count) for text, count in ((" · 未标记 {0}", done.unmarked), (" · 已保留 {0}", done.keep),
+                                                (" · 待检查 {0}", done.review), (" · 已忽略 {0}", done.ignore)) if count)
         if len(showing) == 1:
             keep, effect = tr("保留"), tr("只改变这一张")
         elif not choice.ignore:
             keep, effect = tr("保留"), tr("其他照片已由你标记，保持不变")
         else:
-            keep = tr("本轮只留这张")
+            keep = tr("只留这张")
             effect = tr("点“{0}”：第 {1} 张标为保留，本轮另 {2} 张标为忽略", keep, showing.index(identity) + 1,
                         len(choice.ignore))
             if choice.protected:
@@ -1699,13 +1707,13 @@ class MainWindow(QMainWindow):
         step = "advance" if settled and (run.winner is None or panel.record.get("mark") == "keep") else "keep"
         more = waiting(run.scope, self.lookup, showing)
         if done.unmarked:
-            advance, can_advance = tr("继续本组") if run.group else tr("继续所选"), bool(more)
+            advance, can_advance = tr("继续"), bool(more)
             if more:
                 advance += tr("（剩 {0} 张）", len(more))
         elif run.group:
-            advance, can_advance = tr("下一组") if self._next_unfinished() else tr("返回选片结果"), True
+            advance, can_advance = tr("下一组") if self._next_unfinished() else tr("完成"), True
         else:
-            advance, can_advance = tr("返回照片库"), True
+            advance, can_advance = tr("完成"), True
         note = tr("本轮已决定，按回车：{0}。要改选，点另一张再决定。", advance) if step == "advance" and can_advance else ""
         protected = [i for i in run.protected if self.by_id.get(i, {}).get("mark") in ("keep", "review")]
         self.compare.show_decisions(
@@ -1935,6 +1943,7 @@ class MainWindow(QMainWindow):
         task = self.store.get_setting("judging_genre", "")  # setting name from the first standard
         self.inspector.judging, self.inspector.task = bool(shown), task
         self.inspector.scores = self.gallery.judge = self.compare.judge = self.library.scores
+        self.gallery.figures = self.compare.figures = bool(shown)
         self.library.judging_task = task
         self.compare.refresh_badges()
         self.gallery.viewport().update()
@@ -2274,6 +2283,13 @@ class MainWindow(QMainWindow):
                     tr("评价用途"): say(judged["task"]),
                     tr("同组建议"): say(judged["suggestion"] or ""),
                     tr("逐项评价"): recorded(judged),
+                    tr("重要轴数"): (count := attained(judged)).asked,
+                    tr("重要轴已评"): count.graded,
+                    tr("重要轴达成"): count.met,
+                    tr("同组胜"): (pairs := standing(r, group := self.library.members(r["id"]), judged)) and pairs.won,
+                    tr("同组负"): pairs and pairs.lost,
+                    tr("同组持平"): pairs and pairs.tied,
+                    tr("测量值"): " | ".join(f"{axis} {say(m.text)}" for axis, m in measurements(r, group).items()),
                     tr("初筛参考分"): technical(r),
                     tr("质量提示"): " | ".join(say(FLAG_NAMES[k]) for k in flagged(r)),
                     tr("分析来源"): say(r.get("source", "")),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from statistics import median
 
@@ -29,15 +30,19 @@ from .intent import describe
 from .judging import (
     AXES,
     GRADES,
+    KEYS,
     NOT_APPLICABLE,
     STANDARD,
     STATES,
     TASKS,
     UNKNOWN,
+    attained,
     entries,
     judge,
     legacy,
+    measurements,
     role,
+    standing,
     with_entries,
 )
 from .library import FLAG_NAMES, effective_subject, flagged
@@ -47,8 +52,11 @@ from .review import technical
 from .subjects import ACTIONS, SUBJECTS
 from .widgets import (
     Card,
+    Disclosure,
     ElidedLabel,
+    GradeControl,
     Histogram,
+    Metrics,
     PopUpButton,
     Row,
     SegmentedControl,
@@ -60,6 +68,11 @@ from .widgets import (
 
 MARK_SEGMENTS = [("未标记", ""), ("保留", "keep"), ("待检查", "review"), ("忽略", "ignore")]
 MARK_TIPS = ["清除标记（0）", "保留候选（1）", "待检查（2）", "忽略（3）"]
+
+
+def grade_texts(anchors: str) -> list[str]:
+    """What each grade means for one axis, from "0 …；1 …；2 …"."""
+    return [text[2:] for text in re.split(r"[；;]\s*(?=[1-4] )", anchors)]
 
 
 def _clear_layout(layout) -> None:
@@ -90,6 +103,7 @@ class Inspector(QWidget):
     pickingRequested = Signal()  # overview: start or continue with the similar groups
     viewRequested = Signal(str)  # overview: a sidebar view
     expertToggled = Signal(bool)
+    axesToggled = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -151,6 +165,8 @@ class Inspector(QWidget):
         self.selection_hint = label("", "caption", wrap=True)
         rating_card.add(self.selection_hint)
         layout.addWidget(rating_card)
+        self.judging_card = self._build_judging()  # the other card the photographer fills in
+        layout.addWidget(self.judging_card)
 
         # Set by the window: axes shown (toolbar toggle), the chosen task ("" = by subject) and
         # Library.scores(), which adds the suggestion to a cached judge().
@@ -172,7 +188,7 @@ class Inspector(QWidget):
         quality.add(self.advice)
         # Set by the window: (record, flag keys) -> same-group photos without those problems.
         self.peers = None
-        self.dismiss_button = link_button(tr("隐藏本张质量提示"))
+        self.dismiss_button = link_button(tr("隐藏提示"))
         self.dismiss_button.setToolTip(tr("仅隐藏当前已有提示，保留测量值。再次点击可恢复提示。"))
         self.dismiss_button.clicked.connect(self.dismissToggled)
         self.alternative_button = button(tr("对比替代片"), "compare", tip=tr("查看同组最多 3 张无提示候选"))
@@ -190,8 +206,8 @@ class Inspector(QWidget):
         self.basis_card.add(self.intent)
 
         expert = Card(tr("专业数据"))
-        self.expert_toggle = link_button("", tr("初筛参考分、直方图、清晰度和曝光测量值，以及判断依据"))
-        self.expert_toggle.clicked.connect(lambda: self.set_expert(not self.expert_shown, notify=True))
+        self.expert_toggle = Disclosure(tr("直方图与测量值"))
+        self.expert_toggle.clicked.connect(lambda shown: self.set_expert(shown, notify=True))
         expert.add(self.expert_toggle)
         self.expert_body = QWidget()
         measurements = QVBoxLayout(self.expert_body)
@@ -214,8 +230,6 @@ class Inspector(QWidget):
         measurements.addWidget(self.detail_evidence)
         layout.addWidget(quality)
         layout.addWidget(self.basis_card)
-        self.judging_card = self._build_judging()
-        layout.addWidget(self.judging_card)
 
         # Describes how the frame is arranged; deliberately carries no score or verdict.
         self.composition_card = Card(tr("构图"))
@@ -258,7 +272,7 @@ class Inspector(QWidget):
         subject.add_layout(grid)
         self.subject_note = label("", "caption", wrap=True)
         subject.add(self.subject_note)
-        self.subject_reset = link_button(tr("恢复自动识别"))
+        self.subject_reset = link_button(tr("恢复自动识别"), tr("清除人工修正，改回程序识别的主体"))
         self.subject_reset.clicked.connect(lambda: self._emit_subject(None))
         subject.add(self.subject_reset)
         layout.addWidget(subject)
@@ -281,7 +295,7 @@ class Inspector(QWidget):
         layout.addStretch()
         layout.addWidget(label(tr("自动提示用于辅助检查，不能确定摄影意图；JPEG 提示不代表 RAW 数据已丢失。"), "caption", wrap=True))
         for box in body.findChildren(PopUpButton):
-            box.setMinimumWidth(136 if box.property("score") else 90)  # shrink rather than push the cards out of the panel
+            box.setMinimumWidth(90)  # shrink rather than push the cards out of the panel
         self.set_compare_mode(False)
         self.show_records([], None)
 
@@ -339,10 +353,10 @@ class Inspector(QWidget):
         self.picking_button.setVisible(left > 0)
         self.picking_button.setText(tr("继续选片") if data["started"] else tr("开始选片"))
         texts = {
-            "keep": tr("查看保留候选 {0} 张", data["keep"]) if data["keep"] else "",
-            "review": tr("复核待检查 {0} 张", data["review"]) if data["review"] else "",
-            "flagged": tr("查看质量提示 {0} 张", data["flagged"]) if data["flagged"] else "",
-            "all": tr("浏览全部照片"),
+            "keep": tr("保留 {0} 张", data["keep"]) if data["keep"] else "",
+            "review": tr("待检查 {0} 张", data["review"]) if data["review"] else "",
+            "flagged": tr("质量提示 {0} 张", data["flagged"]) if data["flagged"] else "",
+            "all": tr("所有照片"),
         }
         for key, link in self.overview_links.items():
             link.setText(texts[key])
@@ -376,9 +390,16 @@ class Inspector(QWidget):
     def set_expert(self, shown: bool, notify: bool = False):
         self.expert_shown = shown
         self.expert_body.setVisible(shown)
-        self.expert_toggle.setText(tr("隐藏专业数据") if shown else tr("显示专业数据"))
+        self.expert_toggle.setChecked(shown)
         if notify:
             self.expertToggled.emit(shown)
+
+    def set_axes(self, shown: bool, notify: bool = False):
+        """The axes that don't decide for this purpose stay folded until asked for."""
+        self.other_axes.setVisible(shown)
+        self.axes_toggle.setChecked(shown)
+        if notify:
+            self.axesToggled.emit(shown)
 
     # ----- incoming ---------------------------------------------------------------------------
     def set_compare_mode(self, comparing: bool):
@@ -506,7 +527,7 @@ class Inspector(QWidget):
         self.summary.setToolTip(tr("工作台初筛用的快速参考：局部 50、全图 30、曝光 20，缺项重新分配。同一现象只扣一次。它不是照片的评价。"))
         has_flags = bool(messages or record.get("dismissed"))
         self.dismiss_button.setVisible(has_flags and len(self.records) <= 1)
-        self.dismiss_button.setText(tr("恢复自动质量提示") if record.get("dismissed") else tr("隐藏本张质量提示"))
+        self.dismiss_button.setText(tr("恢复提示") if record.get("dismissed") else tr("隐藏提示"))
         self.histogram.set_values(a.get("luma_histogram", []))
         values = {
             "sharpness": f"{a.get('sharpness', 0):.1f}",
@@ -671,7 +692,7 @@ class Inspector(QWidget):
         self.state_box.setEnabled(not many)
         self.state_reason.setText(say(result["state_reason"]))
         colour = role(result)
-        self.state_reason.setStyleSheet(f"color: {getattr(theme.current(), colour)};" if colour in ("orange", "red") else "")
+        self.state_reason.setStyleSheet(f"color: {theme.text_colour(colour)};" if colour in ("orange", "red") else "")
         suggestion, reason = result.get("suggestion"), result.get("suggestion_reason", "")
         self.suggestion.setText(say(suggestion) if suggestion else "—")
         self.suggestion_reason.setText(say(reason))
@@ -693,24 +714,44 @@ class Inspector(QWidget):
         self.task_hint = label("", "caption", wrap=True, selectable=True)
         card.add(self.task_hint)
 
-        self.axis_boxes: dict[str, QComboBox] = {}
+        self.metrics = card.add(Metrics(3))
+        self.axis_rows: dict[str, QWidget] = {}
+        self.axis_boxes: dict[str, GradeControl] = {}
         self.axis_names: dict[str, QLabel] = {}
         self.axis_cues: dict[str, QLabel] = {}
-        for key, name, _, _ in AXES:
-            if key in ("E1", "T1"):
-                card.add(label(tr("表达") if key == "E1" else tr("技术"), "caption"))
+        self.axis_measures: dict[str, QLabel] = {}
+        self.main_axes, self.other_axes = QWidget(), QWidget()
+        for part in (self.main_axes, self.other_axes):
+            column = QVBoxLayout(part)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(10)
+        card.add(self.main_axes)
+        self.axes_toggle = Disclosure()
+        self.axes_toggle.clicked.connect(lambda shown: self.set_axes(shown, notify=True))
+        card.add(self.axes_toggle)
+        card.add(self.other_axes)
+        for key, name, _, anchors in AXES:
+            block = QWidget()
+            column = QVBoxLayout(block)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(2)
             row = QHBoxLayout()
+            row.setSpacing(6)
             self.axis_names[key] = label(f"{key} {say(name)}", wrap=True)
             row.addWidget(self.axis_names[key], 1)
-            box = PopUpButton()
-            box.setMinimumContentsLength(5)
-            box.setProperty("score", True)
-            box.currentIndexChanged.connect(self._judgement_changed)
+            box = GradeControl(f"{key} {say(name)}", UNKNOWN, NOT_APPLICABLE)
+            box.tips = [*(f"{say(grade)}\n{text}" for grade, text in zip(GRADES, grade_texts(say(anchors)))),
+                        tr("无法判断"), tr("不适用")]
+            box.changed.connect(self._judgement_changed)
             row.addWidget(box)
-            self.axis_boxes[key] = box
-            card.add_layout(row)
-            self.axis_cues[key] = card.add(label("", "caption", wrap=True, selectable=True))
-        card.add(label(tr("粗体是这个用途的重要轴。档位只由你评，程序只给线索；停在名称上可看问题和各档含义。"), "caption", wrap=True))
+            column.addLayout(row)
+            self.axis_cues[key] = label("", "caption", wrap=True, selectable=True)
+            self.axis_measures[key] = label("", "caption", wrap=True, selectable=True)
+            column.addWidget(self.axis_cues[key])
+            column.addWidget(self.axis_measures[key])
+            self.axis_boxes[key], self.axis_rows[key] = box, block
+        self.set_axes(False)
+        card.add(label(tr("由你评 0–4，再点一次取消。? 无法判断，– 不适用。"), "caption", wrap=True))
         self.legacy_levels = label("", "caption", wrap=True, selectable=True)
         card.add(self.legacy_levels)
         self.judging_reset = link_button("")
@@ -729,35 +770,56 @@ class Inspector(QWidget):
         hint = "" if result["declared"] else tr("按主体猜测：{0}", say(name)) + "\n"
         self.task_hint.setText(hint + tr("先看：{0}", say(TASKS[name].look)) + "\n"
                                + tr("别误判：{0}", say(TASKS[name].beware)))
+        members = self.members(record) if self.members else []
+        self._show_figures(record, members, result)
+        measured = measurements(record, members) if self.judging else {}
+        important = [axis["key"] for axis in result["axes"] if axis["important"]]
+        for key in KEYS if result["axes"] else ():
+            part = self.main_axes if key in important else self.other_axes
+            part.layout().addWidget(self.axis_rows[key])  # again in order: the purpose decides where it goes
         for axis in result["axes"]:
             key, box = axis["key"], self.axis_boxes[axis["key"]]
-            self.axis_names[key].setStyleSheet(
-                "font-weight: 600;" if axis["important"] else f"color: {theme.current().secondary};")
-            self.axis_names[key].setToolTip(f"{say(axis['ask'])}\n{say(axis['anchors'])}")
-            box.clear()
-            skipped = axis["cue"] == "这个用途不问这一项"
-            box.addItem(
-                tr("不适用") if skipped else {"concern": tr("有疑点"), "clear": tr("未见异常")}.get(
-                    axis["signal"], tr("待你评")), None)
-            for grade, text in enumerate(GRADES):
-                box.addItem(say(text), grade)
-            box.addItem(tr("无法判断"), UNKNOWN)
-            box.addItem(tr("不适用"), NOT_APPLICABLE)
-            value = own.get(key)
-            # By position: findData would take the first item for a value it doesn't know.
-            values = [box.itemData(i) for i in range(box.count())]
-            box.setCurrentIndex(values.index(value) if value in values else 0)
-            box.setToolTip(say(axis["cue"]))
-            self.axis_cues[key].setText(say(axis["cue"]))
-            self.axis_cues[key].setVisible(axis["signal"] == "concern")
+            measure = measured.get(key)
+            self.axis_names[key].setToolTip("\n".join(filter(None, (
+                say(axis["ask"]), say(axis["cue"]) if axis["signal"] != "concern" else "",
+                say(measure.note) if measure else ""))))
+            box.set_value(own.get(key))
             box.setEnabled(not many)
+            self.axis_cues[key].setText(say(axis["cue"]))
+            self.axis_cues[key].setStyleSheet(f"color: {theme.text_colour('orange')};")
+            self.axis_cues[key].setVisible(axis["signal"] == "concern")
+            # Without a figure, an axis that decides says what it asks.
+            text = say(measure.text) if measure else say(axis["ask"]) if axis["important"] else ""
+            self.axis_measures[key].setText(text)
+            self.axis_measures[key].setVisible(bool(text))
+        self.main_axes.setVisible(bool(important))
+        others = [axis for axis in result["axes"] if not axis["important"]]
+        graded = sum(axis["source"] == "人工" for axis in others)
+        concerns = sum(axis["signal"] == "concern" for axis in others)
+        self.axes_toggle.setText(" · ".join([
+            tr("其他 {0} 项", len(others)), *([tr("已评 {0}", graded)] if graded else []),
+            *([tr("{0} 处疑点", concerns)] if concerns else [])]))
         old = legacy(record)
         self.legacy_levels.setText(
             tr("旧标准（试行稿）记录：{0}。量尺不同，不换算。", " ".join(f"{k}{v}" for k, v in old.items())) if old else "")
         self.legacy_levels.setVisible(bool(old))
         graded = any(key in own for key in self.axis_boxes)
-        self.judging_reset.setText(tr("清除我的评价（此用途）") if graded else tr("清除旧标准记录"))
+        self.judging_reset.setText(tr("清除评价") if graded else tr("清除旧记录"))
+        self.judging_reset.setToolTip(tr("清除这个用途下的档位，其他用途的不变") if graded else tr("清除旧标准的 A–F 档"))
         self.judging_reset.setVisible((graded or bool(old)) and not many)
+
+    def _show_figures(self, record: dict, members: list[dict], result: dict):
+        count, pairs = attained(result), standing(record, members, result)
+        figures = []
+        if count.asked:
+            figures += [
+                (f"{count.met if count.graded else '–'}/{count.asked}", tr("重要轴达成"), tr("这个用途的重要轴里，你评为 3 或 4 的有几项。只计数，不加权，也不折算成百分制。")),
+                (f"{count.graded}/{count.asked}", tr("已评"), tr("重要轴评完后，才与同组照片比较。")),
+            ]
+        if pairs and pairs.won + pairs.lost + pairs.tied:
+            figures.append((tr("{0} 胜 {1} 负", pairs.won, pairs.lost), tr("同组两两比较"), tr(
+                "重要轴都不差且至少一项更好才算胜。持平 {0} 张，各有长短或还不能比较 {1} 张。", pairs.tied, pairs.open)))
+        self.metrics.set_values(figures)
 
     def _task_changed(self):
         if not self._updating:
@@ -772,8 +834,8 @@ class Inspector(QWidget):
         for key, box in self.axis_boxes.items():
             if sender is box:
                 own.pop(key, None)
-                if box.currentData() is not None:
-                    own[key] = box.currentData()
+                if box.value() is not None:
+                    own[key] = box.value()
         if sender is self.state_box:
             own.pop("state", None)
             if self.state_box.currentData():

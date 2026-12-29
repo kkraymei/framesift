@@ -27,7 +27,7 @@ from .decoder import decode_asset, rawpy
 from .desktop import MACOS, keys
 from .i18n import say, tr
 from .icons import paint_icon
-from .judging import badge
+from .judging import badge, progress
 from .library import FLAG_NAMES
 from .models import from_record
 from .review import evidence
@@ -208,6 +208,7 @@ class ComparePage(QWidget):
         self.context_title = ""
         self.has_groups = False
         self.judge = None  # set by the window: record -> Library.scores() result
+        self.figures = False
         self.candidate: str | None = None
         self.next_step = "keep"  # what Return does: "keep" or "advance"
         layout = QVBoxLayout(self)
@@ -253,7 +254,7 @@ class ComparePage(QWidget):
         self.sync = tool_button("link", tr("同步各照片的缩放与位置（S）"), tr("同步"), checkable=True)
         self.sync.setChecked(True)
         row.addWidget(self.sync)
-        self.overlay_button = tool_button("circle.half", tr("细节热力图与曝光覆盖"), tr("覆盖"))
+        self.overlay_button = tool_button("circle.half", tr("在照片上叠加热力图、曝光或人脸框"), tr("覆盖"))
         self.overlay_button.setPopupMode(self.overlay_button.ToolButtonPopupMode.InstantPopup)
         overlay_menu = QMenu(self.overlay_button)
         self.overlay_group = QActionGroup(self)
@@ -266,7 +267,7 @@ class ComparePage(QWidget):
         self.overlay_group.triggered.connect(lambda *_: self.refresh_overlays())
         self.overlay_button.setMenu(overlay_menu)
         row.addWidget(self.overlay_button)
-        self.focus_button = tool_button("scope", tr("焦点峰值：绿色标出细节边缘（不是相机 AF 点）") + tr("（P）"), tr("峰值"),
+        self.focus_button = tool_button("scope", tr("焦点峰值") + tr("（P）"), tr("峰值"),
                                         checkable=True)
         self.focus_button.setPopupMode(self.focus_button.ToolButtonPopupMode.MenuButtonPopup)
         focus_menu = QMenu(self.focus_button)
@@ -283,9 +284,7 @@ class ComparePage(QWidget):
         self.focus_button.toggled.connect(lambda *_: self.refresh_overlays())
         row.addWidget(self.focus_button)
         self.af_button = tool_button(
-            "af", tr("相机对焦点：拍摄时相机对焦的位置（读取自索尼照片文件）。绿色为落在主要主体上，"
-            "黄色为落在其他主体上或紧挨主体，橙色为离识别到的主体都较远，白色为没有识别主体可比较。"
-            "只标位置，不判断是否合焦；点右侧箭头可 1:1 放大到对焦点并打开焦点峰值。") + tr("（A）"), tr("对焦点"), checkable=True,
+            "af", tr("相机记录的对焦位置，仅索尼照片") + tr("（A）"), tr("对焦点"), checkable=True,
         )
         self.af_button.setPopupMode(self.af_button.ToolButtonPopupMode.MenuButtonPopup)
         af_menu = QMenu(self.af_button)
@@ -295,21 +294,25 @@ class ComparePage(QWidget):
         self.af_button.toggled.connect(lambda *_: self.refresh_overlays())
         row.addWidget(self.af_button)
         self.outline_button = tool_button(
-            "outline", tr("主体描边：细虚线，按类别着色——黄色人物，青色飞机，紫色汽车，绿色动物，白色其他。"
-            "主要主体线条稍粗；被画面边缘裁切的主体用红色短条标出出框的边。"
-            "天空等纯净背景下沿轮廓描边，其余画出主体框。只描置信度不低于 40% 的检测，低置信度不描；主体是人物等时不描道具。"
-            "需先识别主体。") + tr("（O）"), tr("描边"), checkable=True,
+            "outline", tr("描出识别到的主体") + tr("（O）"), tr("描边"), checkable=True,
         )
         self.outline_button.toggled.connect(lambda *_: self.refresh_overlays())
         row.addWidget(self.outline_button)
         self.guide_button = tool_button(
-            "grid", tr("构图线：显示识别出构图类型的依据。白线为三分线或中线，黄点为主体落点；"
-            "橙色为对角线，蓝色为水平或竖直线，红色为汇聚线及汇聚点，绿色为对称轴。只描述构图，不评价好坏。") + tr("（G）"),
+            "grid", tr("显示识别出构图类型的依据") + tr("（G）"),
             tr("构图线"), checkable=True,
         )
         self.guide_button.toggled.connect(lambda *_: self.refresh_overlays())
         row.addWidget(self.guide_button)
-        self.tools_button = tool_button("ellipsis.circle", tr("复核工具：人脸、关键区域、对齐、框选跟踪与找图"), tr("复核"))
+        # What the colours mean belongs next to the photo they are drawn on, not in a help tag.
+        for tool, legend in (
+            (self.focus_button, tr("峰值：绿色为细节边缘，不是相机对焦点")),
+            (self.af_button, tr("对焦点：绿 在主要主体上 · 黄 在其他主体上或紧挨主体 · 橙 离主体较远 · 白 没有主体可比较；只标位置，不判断是否合焦")),
+            (self.outline_button, tr("描边：黄 人物 · 青 飞机 · 紫 汽车 · 绿 动物 · 白 其他 · 红色短条 被裁切的边；需先识别主体")),
+            (self.guide_button, tr("构图线：白 三分线或中线 · 黄点 主体落点 · 橙 对角线 · 蓝 水平或竖直线 · 红 汇聚线 · 绿 对称轴；只描述，不评价")),
+        ):
+            tool.toggled.connect(lambda on, text=legend: self.message.emit(text if on else self.hint()))
+        self.tools_button = tool_button("ellipsis.circle", tr("逐张核对人脸、关键区域和局部"), tr("复核"))
         self.tools_button.setPopupMode(self.tools_button.ToolButtonPopupMode.InstantPopup)
         tools = QMenu(self.tools_button)
         for name, mode, tip in (
@@ -329,13 +332,11 @@ class ComparePage(QWidget):
         tools.setToolTipsVisible(True)
         self.tools_button.setMenu(tools)
         row.addWidget(self.tools_button)
-        self.raw_button = button("RAW", tip=tr(
-            "显示 RAW 显影而不是 JPEG：对比中有 RAW 的照片都改用中性显影，便于查看高光和暗部余量。"
-            "显影与相机 JPEG 的色调不同。"))
+        self.raw_button = button("RAW", tip=tr("改看 RAW 的中性显影，色调与相机 JPEG 不同"))
         self.raw_button.setCheckable(True)
         self.raw_button.toggled.connect(self._raw_toggled)
         row.addWidget(self.raw_button)
-        self.full_button = button(tr("原始像素"), tip=tr("载入当前照片的原始像素并复核清晰度；RAW＋JPEG 可选择 RAW 解码"))
+        self.full_button = button(tr("原始像素"), tip=tr("载入当前照片的原始像素，判断合焦"))
         self.full_button.clicked.connect(self.load_full)
         row.addWidget(self.full_button)
         row.addStretch()
@@ -382,17 +383,17 @@ class ComparePage(QWidget):
         row.setSpacing(6)
         row.addStretch()
         self._decision_halves.addLayout(row)
-        self.protected_button = link_button("", tr("这些照片之前已由你标为保留或待检查，本轮没有更改。点此也标为忽略。"))
+        self.protected_button = link_button("", tr("它们已由你标为保留或待检查；点按后也标为忽略"))
         self.protected_button.clicked.connect(self.ignoreProtected)
-        self.undo_button = button(tr("撤销"), flat=True, tip=keys(tr("撤销上一次标记或评分，并回到当时的一轮（Ctrl+Z）")))
+        self.undo_button = button(tr("撤销"), flat=True, tip=keys(tr("撤销上一次标记或评分（Ctrl+Z）")))
         self.undo_button.clicked.connect(self.undoRequested)
-        self.skip_button = button(tr("跳过本组"), flat=True, tip=tr("不标记剩下的照片，先去下一个未完成的组"))
+        self.skip_button = button(tr("跳过"), flat=True, tip=tr("先去下一个未完成的组，剩下的照片不标记"))
         self.skip_button.clicked.connect(self.skipGroup)
-        self.also_button = button(tr("也保留"), tip=tr("只把当前照片标为保留，其他照片不变（1）。同一组可以保留多张。"))
+        self.also_button = button(tr("也保留"), tip=tr("保留当前照片，其他照片不变（1）"))
         self.also_button.clicked.connect(self.alsoKeep)
-        self.advance_button = button(tr("继续本组"), tip=tr("回车"))
+        self.advance_button = button(tr("继续"), tip=tr("回车"))
         self.advance_button.clicked.connect(self.advance)
-        self.keep_button = button(tr("本轮只留这张"), "check.circle", accent=True)
+        self.keep_button = button(tr("只留这张"), "check.circle", accent=True)
         self.keep_button.clicked.connect(self.keepOnly)
         for widget in (self.protected_button, self.undo_button, self.skip_button, self.also_button, self.advance_button,
                        self.keep_button):
@@ -551,7 +552,8 @@ class ComparePage(QWidget):
 
     def _score_panel(self, panel: PhotoPanel):
         result = self.judge(panel.record) if self.judge and not panel.record.get("error") else None
-        panel.set_score(say(badge(result)) if result else "")
+        parts = [badge(result), progress(result) if self.figures else ""] if result else []
+        panel.set_score(" · ".join(say(part) for part in parts if part))
 
     def refresh_badges(self):
         for panel in self.panels:

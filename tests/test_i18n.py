@@ -70,6 +70,8 @@ def test_catalog_entries_use_the_same_values_and_no_chinese():
      "RuntimeError: RAW decoding is not installed. Install rawpy, or use the paired JPEG."),
     ("用“原始像素”复核。同组有 1 张没有此问题，可改用 人物、飞机.jpg。",
      "Check with Original Pixels. 1 photo in this group doesn’t have this problem. Try 人物、飞机.jpg."),
+    ("拖影方向比 0.60", "Streak ratio 0.60"),
+    ("达成 0.60.jpg", "达成 0.60.jpg"),
     ("完全未知的文字", "完全未知的文字"),
     ("plain text", "plain text"),
 ])

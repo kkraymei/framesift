@@ -76,7 +76,7 @@ def test_whole_library_can_be_picked_with_one_key(library, application):
     drain(application, window)
     page = window.compare
     assert page.ids() == ids[:4] and "未标记 8" in page.progress_text.text()
-    assert page.keep_button.text() == "本轮只留这张" and "另 3 张" in page.effect_text.text()
+    assert page.keep_button.text() == "只留这张" and "另 3 张" in page.effect_text.text()
     activate(window, ids[1])
     enter(application, window)
     assert marks(window, ids[:8]) == ["ignore", "keep", "ignore", "ignore", "", "", "", ""]
@@ -97,7 +97,7 @@ def test_whole_library_can_be_picked_with_one_key(library, application):
     enter(application, window)
     assert page.ids() == ids[8:11]
     enter(application, window)
-    assert page.advance_button.text() == "返回选片结果"
+    assert page.advance_button.text() == "完成"
     enter(application, window)
     assert not window.comparing and "挑选完" in window.statusMessage()
     assert window.inspector.detail_name.text() == "相似组已全部挑选"
@@ -182,7 +182,7 @@ def test_selection_decides_what_the_toolbar_compares(library, application):
     window, ids = library
     window.sidebar.select("similar")
     button = window.compare_button
-    for chosen, text in (([], "开始选片"), (ids[:1], "查看此张"), (ids[:3], "对比所选 3 张"), (ids[:5], "分批对比所选 5 张")):
+    for chosen, text in (([], "开始选片"), (ids[:1], "查看"), (ids[:3], "对比 3 张"), (ids[:5], "分批对比 5 张")):
         window.gallery.select(chosen)
         assert button.text() == text and button.isEnabled()
     window.gallery.select(ids[4:8])
@@ -202,7 +202,7 @@ def test_selection_decides_what_the_toolbar_compares(library, application):
     assert page.ids() == chosen[:4] and page.context_ids == chosen and "所选 5 张" in page.progress_text.text()
     for identity in chosen:
         window.mark_selected("review", [window.by_id[identity]])
-    assert page.advance_button.text() == "返回照片库"
+    assert page.advance_button.text() == "完成"
     enter(application, window)
     assert not window.comparing and window.gallery.selected_ids() == chosen
 
@@ -359,7 +359,7 @@ def test_nothing_overlaps_in_narrow_windows(library, application, width):
     apart([page.back_button, page.title, page.prev_group, page.next_group, page.zoom, *page.named_tools, page.full_button])
     apart([page.progress_text, page.undo_button, page.skip_button, page.also_button, page.advance_button, page.keep_button])
     enter(application, window)
-    assert "本轮已决定" in page.effect_text.text() and "本轮只留这张" in page.keep_button.toolTip()
+    assert "本轮已决定" in page.effect_text.text() and "只留这张" in page.keep_button.toolTip()
     activate(window, ids[2])  # a change of mind in the same round
     enter(application, window)
     assert marks(window, ids[:5]) == ["ignore", "ignore", "keep", "ignore", ""]

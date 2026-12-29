@@ -46,7 +46,7 @@ class HeicDialog(QDialog):
         row.addStretch()
         cancel = button(tr("取消"))
         cancel.clicked.connect(self.reject)
-        self.export = button(tr("选择保存位置…"), accent=True)
+        self.export = button(tr("导出…"), accent=True)
         self.export.setDefault(True)
         self.export.clicked.connect(self.accept)
         row.addWidget(cancel)

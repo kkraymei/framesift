@@ -110,6 +110,14 @@ DARK = Palette(
 )
 
 
+def text_colour(role: str) -> str:
+    """Status colours for words: Apple's accessible variants. The plain ones are for shapes and
+    too pale to read at caption size."""
+    p = current()
+    variants = {"orange": ("#C93400", "#FFB340"), "red": ("#D70015", "#FF6961")}
+    return variants[role][p.dark] if role in variants else getattr(p, role)
+
+
 def _mix(first: str, second: str, share: float) -> str:
     a, b = QColor(first), QColor(second)
     return QColor(*(round(x * share + y * (1 - share)) for x, y in zip(a.getRgb()[:3], b.getRgb()[:3]))).name()
@@ -286,6 +294,7 @@ QLabel {{ color: {p.label}; background: transparent; }}
 QLabel[role="title"] {{ font-size: {FONT_TITLE}px; font-weight: 700; }}
 QLabel[role="headline"] {{ font-size: {FONT_HEADLINE}px; font-weight: 600; }}
 QLabel[role="secondary"] {{ color: {p.secondary}; }}
+QLabel[role="figure"] {{ font-size: 20px; font-weight: 600; }}
 QLabel[role="caption"] {{ color: {p.secondary}; font-size: {FONT_CAPTION}px; }}
 QLabel[role="sectionHeader"] {{ color: {p.secondary}; font-size: {FONT_CAPTION}px; font-weight: 600; }}
 QLabel[role="warning"] {{ color: {p.orange}; }}
@@ -308,6 +317,9 @@ QToolButton[quiet="true"]:checked {{ background: transparent; }}
 QToolButton[quiet="true"]:checked:hover {{ background: {p.control}; }}
 QPushButton[link="true"] {{ background: transparent; color: {p.accent}; padding: 2px 4px; }}
 QPushButton[link="true"]:hover {{ text-decoration: underline; }}
+QPushButton[disclosure="true"], QPushButton[disclosure="true"]:checked {{ background: transparent;
+  color: {p.secondary}; padding: 3px 0; text-align: left; }}
+QPushButton[disclosure="true"]:hover {{ color: {p.label}; }}
 QToolButton {{ padding: 5px 8px; }}
 QToolButton::menu-indicator {{ image: none; width: 0; }}
 QToolButton[popupMode="1"] {{ padding-right: 18px; }}
